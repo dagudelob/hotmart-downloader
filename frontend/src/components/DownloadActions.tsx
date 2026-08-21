@@ -56,7 +56,7 @@ export const DownloadActions: React.FC<DownloadActionsProps> = ({
           {syncChecking ? 'Checking Structure...' : 'Audit Disk vs Web'}
         </button>
         <button 
-          onClick={onRunSyncRename}
+          onClick={() => onRunSyncRename()}
           disabled={syncChecking || syncRenaming}
           className="w-full py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-slate-800 disabled:text-slate-500 rounded-lg text-xs font-semibold text-white transition flex items-center justify-center gap-2 shadow-lg shadow-purple-600/10 cursor-pointer disabled:cursor-not-allowed"
         >

@@ -511,9 +511,10 @@ export default function App() {
     }
   };
 
-  const runSyncRename = async (customMoves?: any[]) => {
-    const confirmMsg = customMoves && customMoves.length > 0
-      ? `¿Estás seguro de que deseas reorganizar ${customMoves.length} archivos en el disco hacia las carpetas de la web?`
+  const runSyncRename = async (customMoves?: any) => {
+    const validCustomMoves = Array.isArray(customMoves) ? customMoves : null;
+    const confirmMsg = validCustomMoves && validCustomMoves.length > 0
+      ? `¿Estás seguro de que deseas reorganizar ${validCustomMoves.length} archivos en el disco hacia las carpetas de la web?`
       : '¿Estás seguro de que deseas reorganizar los archivos físicamente en el disco hacia las carpetas correctas de la web?';
     
     if (!confirm(confirmMsg)) return;
@@ -522,7 +523,7 @@ export default function App() {
       const res = await fetch(`${apiHost}/api/sync/rename`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ custom_moves: customMoves || null })
+        body: JSON.stringify({ custom_moves: validCustomMoves })
       });
       const data = await res.json();
       if (res.ok) {
@@ -540,6 +541,7 @@ export default function App() {
       setSyncRenaming(false);
     }
   };
+
 
 
 
