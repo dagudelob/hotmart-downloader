@@ -46,12 +46,14 @@ export interface OrphanSuggestion {
   expected_path: string;
   expected_filename: string;
   confidence: number;
+  parent_module_matched?: boolean;
 }
 
 export interface SyncOrphanItem {
   file_path: string;
   filename: string;
   current_dir: string;
+  parent_module_dir?: string;
   file_size: number;
   clean_slug: string;
   suggested_lesson_id: string | null;
@@ -59,6 +61,9 @@ export interface SyncOrphanItem {
   suggested_expected_dir: string | null;
   suggested_expected_filename: string | null;
   confidence: number;
+  size_matched_lesson_name?: string | null;
+  parent_suggested_module?: string | null;
+  parent_suggested_score?: number;
   suggestions: OrphanSuggestion[];
 }
 
@@ -72,6 +77,7 @@ export interface SyncMoveAction {
   expected_path: string;
   expected_dir: string;
   expected_filename?: string;
+  file_size?: number;
 }
 
 export interface SyncAuditItem {

@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   FileSearch, RefreshCw, CheckCircle2, ArrowRight, AlertTriangle, 
-  FolderSync, DownloadCloud, Sparkles, FolderOpen
+  FolderSync, DownloadCloud, Sparkles, FolderOpen, Layers, HardDrive,
+  Search, ArrowUpDown, Tag
 } from 'lucide-react';
-import type { SyncActionsReport } from '../types';
+import type { SyncActionsReport, SyncOrphanItem } from '../types';
 
 interface AuditViewerProps {
   auditOutput: string | null;
@@ -28,6 +29,10 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
   // State for enabled automatic moves: set of move indexes
   const [enabledMoves, setEnabledMoves] = useState<Set<number>>(new Set());
   
+  // UI controls for Orphans
+  const [groupByFolder, setGroupByFolder] = useState<boolean>(true);
+  const [orphanSearch, setOrphanSearch] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'confidence' | 'size_desc' | 'size_asc' | 'folder'>('confidence');
   const [showConsole, setShowConsole] = useState(false);
 
   // Initialize auto-suggestions and moves when actionsReport updates
@@ -70,6 +75,19 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
     });
   };
 
+  // Quick batch-assign all orphan videos in a parent folder to their top suggestions
+  const handleBatchAssignFolder = (orphansInGroup: SyncOrphanItem[]) => {
+    setOrphanAssignments(prev => {
+      const next = { ...prev };
+      orphansInGroup.forEach(o => {
+        if (o.suggested_lesson_id) {
+          next[o.file_path] = o.suggested_lesson_id;
+        }
+      });
+      return next;
+    });
+  };
+
   const handleApplyAll = () => {
     if (!actionsReport) return;
 
@@ -98,7 +116,8 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
           current_dir: orphan.current_dir,
           expected_path: dest.expected_path,
           expected_dir: dest.expected_dir,
-          expected_filename: dest.expected_filename
+          expected_filename: dest.expected_filename,
+          file_size: orphan.file_size
         });
       }
     });
@@ -110,6 +129,43 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
 
     onRunSyncRename(finalMoves);
   };
+
+  // Filtered & Sorted Orphans
+  const filteredOrphans = useMemo(() => {
+    if (!actionsReport?.orphans) return [];
+    let list = [...actionsReport.orphans];
+
+    if (orphanSearch.trim()) {
+      const q = orphanSearch.toLowerCase();
+      list = list.filter(o => 
+        o.filename.toLowerCase().includes(q) ||
+        (o.parent_module_dir && o.parent_module_dir.toLowerCase().includes(q)) ||
+        (o.suggested_lesson_name && o.suggested_lesson_name.toLowerCase().includes(q)) ||
+        (o.size_matched_lesson_name && o.size_matched_lesson_name.toLowerCase().includes(q))
+      );
+    }
+
+    list.sort((a, b) => {
+      if (sortBy === 'confidence') return b.confidence - a.confidence;
+      if (sortBy === 'size_desc') return b.file_size - a.file_size;
+      if (sortBy === 'size_asc') return a.file_size - b.file_size;
+      if (sortBy === 'folder') return (a.parent_module_dir || '').localeCompare(b.parent_module_dir || '');
+      return 0;
+    });
+
+    return list;
+  }, [actionsReport?.orphans, orphanSearch, sortBy]);
+
+  // Grouped by parent folder
+  const groupedOrphans = useMemo(() => {
+    const groups: Record<string, SyncOrphanItem[]> = {};
+    filteredOrphans.forEach(orphan => {
+      const folder = orphan.parent_module_dir || orphan.current_dir || 'Raíz del Curso';
+      if (!groups[folder]) groups[folder] = [];
+      groups[folder].push(orphan);
+    });
+    return groups;
+  }, [filteredOrphans]);
 
   const okCount = actionsReport?.ok?.length ?? 0;
   const autoMovesCount = actionsReport?.moves?.length ?? 0;
@@ -130,7 +186,7 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
           </div>
           <div>
             <h2 className="font-bold text-base text-white">Auditoría Disk vs Web (Ground Truth)</h2>
-            <p className="text-xs text-slate-400">Identifica videos acéfalos, detecta variaciones por regex y sincroniza las carpetas del curso.</p>
+            <p className="text-xs text-slate-400">Compara por tamaño exacto de video, correlaciona carpetas padre y aplica reorganización física.</p>
           </div>
         </div>
 
@@ -206,9 +262,9 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
         </div>
       )}
 
-      {/* 1. SECCIÓN: VIDEOS ACÉFALOS CON SUGERENCIAS REGEX */}
+      {/* 1. SECCIÓN: GESTOR DE VIDEOS ACÉFALOS (CON AGRUPACIÓN POR CARPETA PADRE Y TAMAÑO) */}
       {actionsReport && actionsReport.orphans && actionsReport.orphans.length > 0 && (
-        <div className="space-y-3 bg-purple-950/10 border border-purple-900/40 rounded-xl p-4">
+        <div className="space-y-4 bg-purple-950/10 border border-purple-900/40 rounded-xl p-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-purple-400" />
@@ -222,79 +278,108 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
           </div>
 
           <p className="text-xs text-slate-400 leading-relaxed">
-            Se encontraron videos descargados en tu disco que no coinciden exactamente con la estructura web. El motor de <strong>Regex y similitud fonética/textual</strong> analizó posibles variaciones en los títulos:
+            Se encontraron videos descargados en tu disco que pertenecen a carpetas anteriores o con nombres modificados. El motor analiza <strong>tamaños de archivo (MB)</strong>, <strong>similitud Regex</strong> y <strong>carpetas padre</strong> para deducir su ubicación:
           </p>
 
-          <div className="space-y-3 max-h-[45vh] overflow-y-auto pr-1">
-            {actionsReport.orphans.map((orphan, idx) => {
-              const selectedDestId = orphanAssignments[orphan.file_path] || '';
-              const sizeMB = (orphan.file_size / (1024 * 1024)).toFixed(1);
+          {/* Controls Bar: Search, View Mode & Sort */}
+          <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-purple-900/30 text-xs">
+            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+              <div className="relative w-full max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                <input
+                  type="text"
+                  placeholder="Buscar por nombre, carpeta o tamaño..."
+                  value={orphanSearch}
+                  onChange={(e) => setOrphanSearch(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 focus:border-purple-500 outline-none"
+                />
+              </div>
+            </div>
 
-              return (
-                <div 
-                  key={idx} 
-                  className={`p-3.5 rounded-lg border transition-colors space-y-3 ${
-                    selectedDestId 
-                      ? 'bg-slate-900/90 border-purple-500/50 ring-1 ring-purple-500/20' 
-                      : 'bg-slate-950 border-slate-800'
-                  }`}
+            <div className="flex items-center gap-2">
+              {/* Group By Folder Toggle */}
+              <button
+                type="button"
+                onClick={() => setGroupByFolder(!groupByFolder)}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition ${
+                  groupByFolder 
+                    ? 'bg-purple-600/30 border-purple-500 text-purple-200' 
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                {groupByFolder ? 'Agrupado por Carpeta Padre' : 'Vista Plana'}
+              </button>
+
+              {/* Sort Selector */}
+              <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1">
+                <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                <select
+                  value={sortBy}
+                  onChange={(e: any) => setSortBy(e.target.value)}
+                  className="bg-transparent text-xs text-slate-300 outline-none cursor-pointer"
                 >
-                  {/* File Header */}
-                  <div className="flex items-start justify-between gap-3 flex-wrap">
-                    <div className="min-w-0">
+                  <option value="confidence" className="bg-slate-900">Mayor Certeza</option>
+                  <option value="size_desc" className="bg-slate-900">Tamaño: Mayor a Menor</option>
+                  <option value="size_asc" className="bg-slate-900">Tamaño: Menor a Mayor</option>
+                  <option value="folder" className="bg-slate-900">Por Carpeta</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Render Orphan Cards */}
+          <div className="space-y-4 max-h-[50vh] overflow-y-auto pr-1">
+            {groupByFolder ? (
+              // Grouped View by Parent Folder
+              Object.entries(groupedOrphans).map(([parentFolder, orphansInGroup], groupIdx) => {
+                const totalGroupSizeMB = (orphansInGroup.reduce((acc, curr) => acc + curr.file_size, 0) / (1024 * 1024)).toFixed(1);
+                const suggestedWebModule = orphansInGroup[0]?.parent_suggested_module;
+                const parentScore = orphansInGroup[0]?.parent_suggested_score || 0;
+
+                return (
+                  <div key={groupIdx} className="border border-purple-900/50 rounded-lg bg-slate-950/70 p-3 space-y-3">
+                    {/* Group Header */}
+                    <div className="flex items-center justify-between flex-wrap gap-2 border-b border-purple-900/30 pb-2">
                       <div className="flex items-center gap-2">
-                        <FolderOpen className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                        <span className="text-xs font-semibold text-slate-200 truncate">{orphan.filename}</span>
-                        <span className="text-[10px] text-slate-500 bg-slate-800 px-1.5 py-0.5 rounded font-mono">{sizeMB} MB</span>
+                        <FolderOpen className="w-4 h-4 text-purple-400" />
+                        <div>
+                          <span className="text-xs font-bold text-purple-200">{parentFolder}</span>
+                          <span className="ml-2 text-[10px] text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded font-mono">
+                            {orphansInGroup.length} videos • {totalGroupSizeMB} MB
+                          </span>
+                        </div>
                       </div>
-                      <p className="text-[11px] font-mono text-slate-400 mt-0.5 truncate pl-5">
-                        Carpeta actual: {orphan.current_dir}
-                      </p>
+
+                      {/* Parent Module Web Suggestion & Batch Button */}
+                      <div className="flex items-center gap-2">
+                        {suggestedWebModule && (
+                          <span className="text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded font-medium flex items-center gap-1">
+                            <Sparkles className="w-2.5 h-2.5" />
+                            Módulo Web: {suggestedWebModule} ({parentScore}%)
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleBatchAssignFolder(orphansInGroup)}
+                          className="text-[10px] bg-purple-600 hover:bg-purple-500 text-white px-2 py-1 rounded transition cursor-pointer font-semibold shadow"
+                        >
+                          Asignar Todos ({orphansInGroup.length})
+                        </button>
+                      </div>
                     </div>
 
-                    {/* AI / Regex Suggestion Tag */}
-                    {orphan.suggested_lesson_name && (
-                      <div className="flex items-center gap-1.5">
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border flex items-center gap-1 ${
-                          orphan.confidence >= 80 
-                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' 
-                            : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                        }`}>
-                          <Sparkles className="w-2.5 h-2.5" />
-                          {orphan.confidence}% Regex Match
-                        </span>
-                        {selectedDestId !== orphan.suggested_lesson_id && (
-                          <button
-                            type="button"
-                            onClick={() => handleSelectOrphanDest(orphan.file_path, orphan.suggested_lesson_id!)}
-                            className="text-[10px] bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white px-2 py-0.5 rounded border border-purple-500/40 transition cursor-pointer font-medium"
-                          >
-                            Aceptar Sugerencia
-                          </button>
-                        )}
-                      </div>
-                    )}
+                    {/* Videos inside this folder */}
+                    <div className="space-y-2.5">
+                      {orphansInGroup.map((orphan, idx) => renderOrphanCard(orphan, idx))}
+                    </div>
                   </div>
-
-                  {/* Destination Dropdown Selector */}
-                  <div className="flex items-center gap-2 pt-1 border-t border-slate-800/80">
-                    <label className="text-[11px] font-semibold text-slate-400 whitespace-nowrap">Mover a lección:</label>
-                    <select
-                      value={selectedDestId}
-                      onChange={(e) => handleSelectOrphanDest(orphan.file_path, e.target.value)}
-                      className="flex-1 bg-slate-900 border border-slate-700 focus:border-brand-500 rounded-md px-2.5 py-1.5 text-xs text-slate-200 outline-none transition cursor-pointer"
-                    >
-                      <option value="">-- Dejar sin asignar / Ignorar archivo --</option>
-                      {actionsReport.available_destinations?.map(dest => (
-                        <option key={dest.lesson_id} value={dest.lesson_id}>
-                          {dest.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })
+            ) : (
+              // Flat View
+              filteredOrphans.map((orphan, idx) => renderOrphanCard(orphan, idx))
+            )}
           </div>
         </div>
       )}
@@ -331,6 +416,7 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
           <div className="max-h-[35vh] overflow-y-auto space-y-2 border border-slate-800 rounded-lg p-2 bg-slate-950/60">
             {actionsReport.moves.map((move, i) => {
               const isChecked = enabledMoves.has(i);
+              const sizeMB = move.file_size ? `${(move.file_size / (1024 * 1024)).toFixed(1)} MB` : '';
               return (
                 <div 
                   key={i} 
@@ -351,6 +437,9 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
                       />
                       <span className="text-brand-400 text-[10px] font-mono">#{i + 1}</span>
                       {move.name}
+                      {sizeMB && (
+                        <span className="text-[10px] text-slate-400 font-mono bg-slate-800 px-1 rounded">{sizeMB}</span>
+                      )}
                     </div>
                     {move.confidence && (
                       <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20 font-semibold shrink-0">
@@ -397,4 +486,86 @@ export const AuditViewer: React.FC<AuditViewerProps> = ({
       </div>
     </div>
   );
+
+  // Helper render function for orphan card
+  function renderOrphanCard(orphan: SyncOrphanItem, idx: number) {
+    const selectedDestId = orphanAssignments[orphan.file_path] || '';
+    const sizeMB = (orphan.file_size / (1024 * 1024)).toFixed(1);
+
+    return (
+      <div 
+        key={idx} 
+        className={`p-3 rounded-lg border transition-colors space-y-2.5 ${
+          selectedDestId 
+            ? 'bg-slate-900/90 border-purple-500/50 ring-1 ring-purple-500/20' 
+            : 'bg-slate-950 border-slate-800/90'
+        }`}
+      >
+        {/* File Header */}
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <HardDrive className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+              <span className="text-xs font-semibold text-slate-200 truncate">{orphan.filename}</span>
+              <span className="text-[10px] text-purple-300 bg-purple-950 border border-purple-800/50 px-1.5 py-0.5 rounded font-mono font-bold">
+                ⚖️ {sizeMB} MB
+              </span>
+            </div>
+            <p className="text-[11px] font-mono text-slate-400 mt-0.5 truncate pl-5">
+              Ubicación en disco: {orphan.current_dir}
+            </p>
+          </div>
+
+          {/* Badges: Size match & Regex match */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {orphan.size_matched_lesson_name && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-indigo-500/10 text-indigo-300 border-indigo-500/30 flex items-center gap-1">
+                <Tag className="w-2.5 h-2.5" />
+                Tamaño coincide: {orphan.size_matched_lesson_name}
+              </span>
+            )}
+
+            {orphan.suggested_lesson_name && (
+              <div className="flex items-center gap-1">
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border flex items-center gap-1 ${
+                  orphan.confidence >= 80 
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' 
+                    : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                }`}>
+                  <Sparkles className="w-2.5 h-2.5" />
+                  {orphan.confidence}% Coincidencia
+                </span>
+                {selectedDestId !== orphan.suggested_lesson_id && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectOrphanDest(orphan.file_path, orphan.suggested_lesson_id!)}
+                    className="text-[10px] bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white px-2 py-0.5 rounded border border-purple-500/40 transition cursor-pointer font-medium"
+                  >
+                    Aceptar
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Destination Dropdown Selector */}
+        <div className="flex items-center gap-2 pt-1 border-t border-slate-800/80">
+          <label className="text-[11px] font-semibold text-slate-400 whitespace-nowrap">Mover a lección:</label>
+          <select
+            value={selectedDestId}
+            onChange={(e) => handleSelectOrphanDest(orphan.file_path, e.target.value)}
+            className="flex-1 bg-slate-900 border border-slate-700 focus:border-purple-500 rounded-md px-2.5 py-1.5 text-xs text-slate-200 outline-none transition cursor-pointer"
+          >
+            <option value="">-- Dejar sin asignar / Ignorar archivo --</option>
+            {actionsReport?.available_destinations?.map(dest => (
+              <option key={dest.lesson_id} value={dest.lesson_id}>
+                {dest.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+    );
+  }
 };
