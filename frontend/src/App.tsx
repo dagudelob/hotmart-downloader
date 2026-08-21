@@ -478,11 +478,19 @@ export default function App() {
     }
   };
 
-  const runSyncRename = async () => {
-    if (!confirm('¿Estás seguro de que deseas renombrar y mover los archivos físicamente en el disco hacia las carpetas correctas de la web?')) return;
+  const runSyncRename = async (customMoves?: any[]) => {
+    const confirmMsg = customMoves && customMoves.length > 0
+      ? `¿Estás seguro de que deseas reorganizar ${customMoves.length} archivos en el disco hacia las carpetas de la web?`
+      : '¿Estás seguro de que deseas reorganizar los archivos físicamente en el disco hacia las carpetas correctas de la web?';
+    
+    if (!confirm(confirmMsg)) return;
     setSyncRenaming(true);
     try {
-      const res = await fetch(`${apiHost}/api/sync/rename`, { method: 'POST' });
+      const res = await fetch(`${apiHost}/api/sync/rename`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ custom_moves: customMoves || null })
+      });
       const data = await res.json();
       if (res.ok) {
         const out = `=== REORGANIZATION OUTPUT ===\n\nSTDOUT:\n${data.stdout || '(Empty)'}\n\nSTDERR:\n${data.stderr || '(Empty)'}`;
@@ -499,6 +507,7 @@ export default function App() {
       setSyncRenaming(false);
     }
   };
+
 
 
   return (

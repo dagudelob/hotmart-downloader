@@ -64,4 +64,73 @@ def resolve_course_folder(subdomain: str, download_dir: str = "") -> str:
     def_name = candidate_names[0]
     return os.path.abspath(os.path.join(download_dir, def_name) if download_dir else def_name)
 
+STOP_WORDS = {
+    "de", "la", "el", "los", "las", "en", "con", "para", "por", "un", "una",
+    "y", "o", "a", "the", "of", "to", "in", "and", "part", "parte", "aula",
+    "clase", "video", "modulo", "module", "lesson", "capitulo", "seccion"
+}
+
+def extract_search_tokens(text: str) -> list:
+    """Extracts normalized, non-stopword alphanumeric tokens from a name/path."""
+    clean = clean_slug_name(text)
+    tokens = [t for t in clean.split("-") if t and len(t) > 1 and t not in STOP_WORDS]
+    return tokens
+
+def calculate_regex_similarity(source_name: str, target_name: str) -> float:
+    """
+    Computes a regex-driven similarity score (0.0 to 1.0) between two lesson names,
+    detecting subtle alterations, reordering, abbreviations, and prefix/suffix changes.
+    """
+    src_tokens = extract_search_tokens(source_name)
+    tgt_tokens = extract_search_tokens(target_name)
+
+    if not src_tokens or not tgt_tokens:
+        return 0.0
+
+    src_str = "-".join(src_tokens)
+    tgt_str = "-".join(tgt_tokens)
+
+    # 1. Exact token match
+    if src_str == tgt_str:
+        return 1.0
+
+    # 2. Strict sequential regex pattern match (e.g. word1.*word2.*word3)
+    try:
+        pattern = ".*".join([re.escape(t) for t in src_tokens if len(t) >= 3])
+        if pattern and re.search(pattern, tgt_str):
+            return 0.95
+    except Exception:
+        pass
+
+    try:
+        reverse_pattern = ".*".join([re.escape(t) for t in tgt_tokens if len(t) >= 3])
+        if reverse_pattern and re.search(reverse_pattern, src_str):
+            return 0.90
+    except Exception:
+        pass
+
+    # 3. Token set Jaccard overlap
+    set_src = set(src_tokens)
+    set_tgt = set(tgt_tokens)
+    intersection = set_src.intersection(set_tgt)
+    union = set_src.union(set_tgt)
+    jaccard = len(intersection) / len(union) if union else 0.0
+
+    # 4. Partial substring token matches (e.g. "producto" vs "productos", "creacion" vs "crear")
+    partial_matches = 0
+    for s in set_src:
+        for t in set_tgt:
+            if s != t and (s.startswith(t) or t.startswith(s) or (len(s) >= 4 and len(t) >= 4 and s[:4] == t[:4])):
+                partial_matches += 1
+                break
+    
+    partial_bonus = (partial_matches / max(len(set_src), 1)) * 0.25
+    final_score = min(1.0, jaccard + partial_bonus)
+
+    # 5. Substring containment bonus
+    if src_str in tgt_str or tgt_str in src_str:
+        final_score = max(final_score, 0.85)
+
+    return round(final_score, 2)
+
 

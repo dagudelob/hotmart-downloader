@@ -6,7 +6,10 @@ from dotenv import load_dotenv
 
 # Ensure we can import from local files
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from utils import slugify, clean_slug_name, get_env_file_path, resolve_course_folder
+from utils import (
+    slugify, clean_slug_name, get_env_file_path, resolve_course_folder,
+    calculate_regex_similarity
+)
 from hotmark import fetch_course_navigation
 
 load_dotenv(dotenv_path=get_env_file_path())
@@ -29,7 +32,7 @@ def bootstrap_snapshot(first_folder, course_structure, snapshot_path):
                 try:
                     size = os.path.getsize(path)
                     if size > 0:
-                        disk_files.append((path, size, os.path.basename(os.path.dirname(path)), f))
+                        disk_files.append((path, size, os.path.basename(root), f))
                 except Exception:
                     pass
 
@@ -129,12 +132,16 @@ def check_sync():
         print(f"[ERROR] API fetch failed: {e}")
         sys.exit(1)
 
-    # Parse newest API structure
+    # Parse newest API structure and flat destination list
     course_structure = {}
+    available_destinations = []
+    
     modules = curso.get('modules') or curso.get('data') or []
     for idx_mod, mod in enumerate(modules, start=1):
         mod_name = mod.get('name') or f"Modulo_{idx_mod}"
         mod_order = mod.get('moduleOrder') or mod.get('order') or idx_mod
+        mod_slug = f"{slugify(str(mod_order))}_{slugify(mod_name)}"
+        
         if mod_order not in course_structure:
             course_structure[mod_order] = {}
         if mod_name not in course_structure[mod_order]:
@@ -145,10 +152,28 @@ def check_sync():
             page_name = page.get('name') or f"Clase_{idx_page}"
             page_order = page.get('pageOrder') or page.get('order') or idx_page
             page_hash = page.get('hash') or page.get('id')
+            
+            class_slug = f"{slugify(str(page_order))}.{slugify(page_name)}"
+            expected_filename = f"{slugify(str(page_order))}.{slugify(page_name)}.mp4"
+            expected_dir = os.path.join(mod_slug, class_slug)
+            expected_path = os.path.join(expected_dir, expected_filename)
+            
             course_structure[mod_order][mod_name].append([
                 page_order, page_name, page_hash, {"videos": []}, {"anexos": []}, {"links": []},
                 {"has_video_meta": bool(page.get('hasVideo')), "has_attachment_meta": bool(page.get('hasAttachment'))}
             ])
+            
+            available_destinations.append({
+                "lesson_id": str(page_hash),
+                "module_order": mod_order,
+                "module_name": mod_name,
+                "lesson_order": page_order,
+                "lesson_name": page_name,
+                "expected_dir": expected_dir,
+                "expected_path": expected_path,
+                "expected_filename": expected_filename,
+                "label": f"M{mod_order}.{page_order} - {page_name} ({mod_name})"
+            })
 
     # Load or bootstrap snapshot
     if os.path.exists(snapshot_path):
@@ -184,9 +209,11 @@ def check_sync():
                     pass
 
     actions = {
-        "moves": [],       # Files that need to be renamed/moved to match Hotmart Web
-        "missing": [],     # Not found anywhere on disk
-        "ok": []           # Correctly positioned
+        "moves": [],       # High-confidence files that need to be renamed/moved
+        "missing": [],     # Web lessons not found anywhere on disk
+        "ok": [],          # Correctly positioned
+        "orphans": [],     # Disk videos not matched to any lesson (acéfalos)
+        "available_destinations": available_destinations
     }
 
     used_disk_paths = set()
@@ -206,7 +233,8 @@ def check_sync():
                 
                 class_slug = f"{slugify(str(lesson_order))}.{slugify(lesson_name)}"
                 expected_filename = f"{slugify(str(lesson_order))}.{slugify(lesson_name)}.mp4"
-                expected_file_path = os.path.join(first_folder, mod_slug, class_slug, expected_filename)
+                expected_dir = os.path.join(first_folder, mod_slug, class_slug)
+                expected_file_path = os.path.join(expected_dir, expected_filename)
                 
                 # 1. Check if file is already correctly placed
                 if os.path.exists(expected_file_path) and os.path.getsize(expected_file_path) > 0:
@@ -226,6 +254,7 @@ def check_sync():
 
                 # 2. Check if the lesson exists in an old/moved/renamed folder
                 matched_entry = None
+                match_confidence = 0.0
                 
                 # Strategy A: Check snapshot recorded path
                 if lesson_id in snapshot:
@@ -235,32 +264,36 @@ def check_sync():
                         for entry in disk_entries:
                             if entry["full_path"] == prev_full:
                                 matched_entry = entry
+                                match_confidence = 1.0
                                 break
 
-                # Strategy B: Exact Clean Slug Match (matches lesson directory name or video name across all modules)
+                # Strategy B: Exact Clean Slug Match
                 if not matched_entry and clean_target:
                     for entry in disk_entries:
                         if entry["full_path"] in used_disk_paths:
                             continue
                         if clean_target == entry["clean_dir_slug"] or clean_target == entry["clean_file_slug"]:
                             matched_entry = entry
+                            match_confidence = 1.0
                             break
 
-                # Strategy C: Substring / Token Similarity Match
+                # Strategy C: Regex & Fuzzy Token Match
                 if not matched_entry and clean_target:
-                    target_tokens = set(clean_target.split("-"))
+                    best_score = 0.0
+                    best_cand = None
                     for entry in disk_entries:
                         if entry["full_path"] in used_disk_paths:
                             continue
-                        dir_tokens = set(entry["clean_dir_slug"].split("-"))
-                        file_tokens = set(entry["clean_file_slug"].split("-"))
-                        
-                        overlap_dir = len(target_tokens.intersection(dir_tokens)) / max(len(target_tokens), 1)
-                        overlap_file = len(target_tokens.intersection(file_tokens)) / max(len(target_tokens), 1)
-                        
-                        if overlap_dir >= 0.7 or overlap_file >= 0.7:
-                            matched_entry = entry
-                            break
+                        score_dir = calculate_regex_similarity(entry["clean_dir_slug"], clean_target)
+                        score_file = calculate_regex_similarity(entry["clean_file_slug"], clean_target)
+                        score = max(score_dir, score_file)
+                        if score > best_score:
+                            best_score = score
+                            best_cand = entry
+                    
+                    if best_score >= 0.80 and best_cand:
+                        matched_entry = best_cand
+                        match_confidence = best_score
 
                 # Strategy D: Recorded File Size Match from snapshot
                 if not matched_entry and lesson_id in snapshot:
@@ -269,6 +302,7 @@ def check_sync():
                         for entry in disk_entries:
                             if entry["full_path"] not in used_disk_paths and entry["file_size"] == recorded_sz:
                                 matched_entry = entry
+                                match_confidence = 0.85
                                 break
 
                 # Process results for this lesson
@@ -277,18 +311,62 @@ def check_sync():
                     actions["moves"].append({
                         "lesson_id": lesson_id,
                         "name": lesson_name,
+                        "module_name": mod_name,
+                        "confidence": int(match_confidence * 100),
                         "current_path": matched_entry["rel_path"],
                         "current_dir": os.path.relpath(os.path.dirname(matched_entry["full_path"]), first_folder),
                         "expected_path": os.path.relpath(expected_file_path, first_folder),
-                        "expected_dir": os.path.relpath(os.path.dirname(expected_file_path), first_folder),
+                        "expected_dir": os.path.relpath(expected_dir, first_folder),
                         "expected_filename": expected_filename
                     })
                 else:
                     actions["missing"].append({
                         "lesson_id": lesson_id,
+                        "module_name": mod_name,
                         "name": lesson_name,
-                        "expected_path": os.path.relpath(expected_file_path, first_folder)
+                        "expected_path": os.path.relpath(expected_file_path, first_folder),
+                        "expected_dir": os.path.relpath(expected_dir, first_folder),
+                        "expected_filename": expected_filename
                     })
+
+    # Find orphan videos (acéfalos) on disk that were not matched to any lesson
+    for entry in disk_entries:
+        if entry["full_path"] not in used_disk_paths:
+            orphan_name = entry["clean_file_slug"] or entry["clean_dir_slug"]
+            
+            # Compute regex similarity rankings against all missing lessons
+            suggestions = []
+            for dest in available_destinations:
+                score_name = calculate_regex_similarity(orphan_name, dest["lesson_name"])
+                score_dir = calculate_regex_similarity(entry["clean_dir_slug"], dest["lesson_name"])
+                score = max(score_name, score_dir)
+                if score >= 0.35:
+                    suggestions.append({
+                        "lesson_id": dest["lesson_id"],
+                        "lesson_name": dest["lesson_name"],
+                        "module_name": dest["module_name"],
+                        "expected_dir": dest["expected_dir"],
+                        "expected_path": dest["expected_path"],
+                        "expected_filename": dest["expected_filename"],
+                        "confidence": int(score * 100)
+                    })
+            
+            suggestions.sort(key=lambda s: s["confidence"], reverse=True)
+            top_sug = suggestions[0] if suggestions else None
+            
+            actions["orphans"].append({
+                "file_path": entry["rel_path"],
+                "filename": entry["filename"],
+                "current_dir": os.path.relpath(os.path.dirname(entry["full_path"]), first_folder),
+                "file_size": entry["file_size"],
+                "clean_slug": orphan_name,
+                "suggested_lesson_id": top_sug["lesson_id"] if top_sug else None,
+                "suggested_lesson_name": top_sug["lesson_name"] if top_sug else None,
+                "suggested_expected_dir": top_sug["expected_dir"] if top_sug else None,
+                "suggested_expected_filename": top_sug["expected_filename"] if top_sug else None,
+                "confidence": top_sug["confidence"] if top_sug else 0,
+                "suggestions": suggestions[:5]
+            })
 
     # Save active snapshot updates
     with open(snapshot_path, "w", encoding="utf-8") as f:
@@ -301,21 +379,32 @@ def check_sync():
     # Report results
     print("=" * 80)
     print("SYNC AUDIT REPORT SUMMARY (Hotmart Web Ground Truth):")
-    print(f"  🟢 OK (In Expected Location) : {len(actions['ok'])}")
-    print(f"  🟡 Misplaced / Need Moving   : {len(actions['moves'])}")
-    print(f"  🔴 Missing (Needs Download)  : {len(actions['missing'])}")
+    print(f"  🟢 OK (In Expected Location)  : {len(actions['ok'])}")
+    print(f"  🟡 Auto Moves (Found in Disk) : {len(actions['moves'])}")
+    print(f"  🟣 Orphans (Videos Acéfalos)  : {len(actions['orphans'])}")
+    print(f"  🔴 Missing (Needs Download)   : {len(actions['missing'])}")
     print("=" * 80)
 
     if actions["moves"]:
-        print(f"\nPROPOSED MOVES ({len(actions['moves'])} classes found in outdated/moved folders):")
-        for move in actions["moves"]:
-            print(f"  • [MOVE] '{move['name']}'")
+        print(f"\nPROPOSED AUTOMATIC MOVES ({len(actions['moves'])} classes):")
+        for move in actions["moves"][:10]:
+            print(f"  • [MOVE ({move['confidence']}%) '{move['name']}'")
             print(f"    From: {move['current_dir']}")
             print(f"    To  : {move['expected_dir']}")
-        print(f"\n[INFO] Action plan saved to: {actions_path}")
-        print("[ACTION REQUIRED] Click 'Apply Reorganization' in the app or run 'python sync_rename.py' to move files.")
-    else:
-        print("\n[SUCCESS] No organizational changes detected. Local disk files are in perfect sync with Hotmart web layout!")
+        if len(actions["moves"]) > 10:
+            print(f"  ... and {len(actions['moves']) - 10} more moves.")
+
+    if actions["orphans"]:
+        print(f"\nVIDEOS ACÉFALOS EN DISCO ({len(actions['orphans'])} archivos):")
+        for orphan in actions["orphans"][:10]:
+            print(f"  • [ACÉFALO] '{orphan['filename']}' ({orphan['current_dir']})")
+            if orphan.get("suggested_lesson_name"):
+                print(f"    💡 Sugerencia Regex ({orphan['confidence']}%): '{orphan['suggested_lesson_name']}'")
+        if len(actions["orphans"]) > 10:
+            print(f"  ... and {len(actions['orphans']) - 10} more orphan videos.")
+
+    print(f"\n[INFO] Action plan saved to: {actions_path}")
+    print("[ACTION REQUIRED] Review in the Web App and click 'Apply Reorganization' or assign destinations.")
 
 if __name__ == "__main__":
     check_sync()

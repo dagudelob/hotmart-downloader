@@ -5,18 +5,20 @@ import threading
 from dotenv import load_dotenv
 
 load_dotenv()
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, BackgroundTasks, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import json
 import glob
 import requests
+import subprocess
 
 
 from fastapi.middleware.cors import CORSMiddleware
 from hotmark import download_class_assets
 from utils import get_env_file_path, slugify, clean_slug_name, resolve_course_folder
+from sync_rename import run_rename
 
 app = FastAPI(title="Hotmart Course Downloader Web")
 
@@ -670,22 +672,33 @@ async def api_sync_check():
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
+class SyncRenamePayload(BaseModel):
+    custom_moves: Optional[List[Dict[str, Any]]] = None
+
 @app.post("/api/sync/rename")
-async def api_sync_rename():
-    import subprocess
+async def api_sync_rename(payload: Optional[SyncRenamePayload] = None):
     try:
-        backend_dir = os.path.dirname(os.path.abspath(__file__))
-        cmd = [sys.executable, "sync_rename.py"]
-        res = await asyncio.to_thread(
-            subprocess.run, cmd, capture_output=True, text=True, cwd=backend_dir
-        )
-        return {
-            "status": "success" if res.returncode == 0 else "error",
-            "stdout": res.stdout,
-            "stderr": res.stderr
-        }
+        if payload and payload.custom_moves:
+            result = await asyncio.to_thread(run_rename, custom_moves=payload.custom_moves)
+            return {
+                "status": "success",
+                "stdout": f"Reorganization complete! {result.get('moved_count', 0)} items reorganized.",
+                "stderr": ""
+            }
+        else:
+            backend_dir = os.path.dirname(os.path.abspath(__file__))
+            cmd = [sys.executable, "sync_rename.py"]
+            res = await asyncio.to_thread(
+                subprocess.run, cmd, capture_output=True, text=True, cwd=backend_dir
+            )
+            return {
+                "status": "success" if res.returncode == 0 else "error",
+                "stdout": res.stdout,
+                "stderr": res.stderr
+            }
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
+
 
 
 

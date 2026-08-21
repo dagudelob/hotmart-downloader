@@ -25,7 +25,7 @@ def clean_empty_directories(path, base_limit):
         print(f"  [WARNING] Failed to remove directory {path}: {e}")
 
 
-def run_rename():
+def run_rename(custom_moves=None):
     from dotenv import load_dotenv
     load_dotenv(dotenv_path=get_env_file_path())
     
@@ -45,25 +45,30 @@ def run_rename():
     actions_path = os.path.join(first_folder, "sync_actions.json")
     snapshot_path = os.path.join(first_folder, "download_snapshot.json")
 
-    if not os.path.exists(actions_path):
-        print("[ERROR] No sync action plan found. Please run 'Audit Disk vs Web' first.")
-        sys.exit(1)
+    moves = []
+    if custom_moves is not None:
+        moves = custom_moves
+    else:
+        if not os.path.exists(actions_path):
+            print("[ERROR] No sync action plan found. Please run 'Audit Disk vs Web' first.")
+            sys.exit(1)
 
-    try:
-        with open(actions_path, "r", encoding="utf-8") as f:
-            actions = json.load(f)
-    except Exception as e:
-        print(f"[ERROR] Could not load action plan: {e}")
-        sys.exit(1)
+        try:
+            with open(actions_path, "r", encoding="utf-8") as f:
+                actions = json.load(f)
+            moves = actions.get("moves", [])
+        except Exception as e:
+            print(f"[ERROR] Could not load action plan: {e}")
+            sys.exit(1)
 
-    moves = actions.get("moves", [])
     if not moves:
         print("[INFO] No pending move actions to execute.")
         try:
-            os.remove(actions_path)
+            if os.path.exists(actions_path):
+                os.remove(actions_path)
         except Exception:
             pass
-        sys.exit(0)
+        return {"status": "success", "moved_count": 0}
 
     # Load snapshot to update it
     snapshot = {}
@@ -81,28 +86,32 @@ def run_rename():
     directories_to_clean = set()
 
     for idx, move in enumerate(moves, 1):
-        curr_rel = move["current_path"]
-        exp_rel = move["expected_path"]
+        curr_rel = move.get("current_path") or move.get("file_path", "")
+        exp_rel = move.get("expected_path") or ""
         curr_dir_rel = move.get("current_dir") or os.path.dirname(curr_rel)
         exp_dir_rel = move.get("expected_dir") or os.path.dirname(exp_rel)
-        expected_filename = move.get("expected_filename") or os.path.basename(exp_rel)
-        lesson_id = str(move["lesson_id"])
-        name = move["name"]
+        expected_filename = move.get("expected_filename") or (os.path.basename(exp_rel) if exp_rel else "")
+        lesson_id = str(move.get("lesson_id", ""))
+        name = move.get("name") or move.get("lesson_name") or expected_filename
 
-        curr_full = os.path.join(first_folder, curr_rel)
-        exp_full = os.path.join(first_folder, exp_rel)
-        curr_dir_full = os.path.join(first_folder, curr_dir_rel)
-        exp_dir_full = os.path.join(first_folder, exp_dir_rel)
+        curr_full = os.path.join(first_folder, curr_rel) if curr_rel else ""
+        exp_full = os.path.join(first_folder, exp_rel) if exp_rel else ""
+        curr_dir_full = os.path.join(first_folder, curr_dir_rel) if curr_dir_rel else ""
+        exp_dir_full = os.path.join(first_folder, exp_dir_rel) if exp_dir_rel else ""
 
         if not os.path.exists(curr_full) and not os.path.exists(curr_dir_full):
-            print(f"  [SKIP] Source not found: {curr_rel}")
+            print(f"  [SKIP] Source not found: {curr_rel or curr_dir_rel}")
+            continue
+
+        if not exp_dir_full:
+            print(f"  [SKIP] No target directory specified for: {name}")
             continue
 
         # Create expected destination directory
         os.makedirs(exp_dir_full, exist_ok=True)
 
         print(f"  [{idx}/{len(moves)}] Moving files for: '{name}'")
-        print(f"       From: {curr_dir_rel}")
+        print(f"       From: {curr_dir_rel or curr_rel}")
         print(f"       To  : {exp_dir_rel}")
 
         try:
@@ -111,9 +120,10 @@ def run_rename():
                 for item in os.listdir(curr_dir_full):
                     src_item = os.path.join(curr_dir_full, item)
                     
-                    # If this is the video file and its target filename changed
+                    # If this is the video file and its target filename is defined
                     if item.endswith(".mp4"):
-                        dst_item = os.path.join(exp_dir_full, expected_filename)
+                        target_file_name = expected_filename if expected_filename else item
+                        dst_item = os.path.join(exp_dir_full, target_file_name)
                     elif item == "Materials" and os.path.isdir(src_item):
                         dst_item = os.path.join(exp_dir_full, "Materials")
                         if os.path.exists(dst_item):
@@ -132,15 +142,18 @@ def run_rename():
                 parent_old_mod = os.path.dirname(curr_dir_full)
                 directories_to_clean.add(parent_old_mod)
             elif os.path.exists(curr_full):
-                shutil.move(curr_full, exp_full)
+                target_file_name = expected_filename if expected_filename else os.path.basename(curr_full)
+                dst_file_full = os.path.join(exp_dir_full, target_file_name)
+                shutil.move(curr_full, dst_file_full)
                 directories_to_clean.add(os.path.dirname(curr_full))
 
             # Update snapshot
-            if os.path.exists(exp_full):
+            target_check = exp_full or os.path.join(exp_dir_full, expected_filename)
+            if lesson_id and os.path.exists(target_check):
                 snapshot[lesson_id] = {
                     "lesson_name": name,
-                    "file_size": os.path.getsize(exp_full),
-                    "relative_path": exp_rel
+                    "file_size": os.path.getsize(target_check),
+                    "relative_path": os.path.relpath(target_check, first_folder)
                 }
 
             successful_moves += 1
@@ -159,12 +172,14 @@ def run_rename():
 
     # Delete action plan
     try:
-        os.remove(actions_path)
+        if os.path.exists(actions_path):
+            os.remove(actions_path)
     except Exception:
         pass
 
     print("=" * 80)
-    print(f"[SUCCESS] Reorganization complete! {successful_moves} of {len(moves)} lesson folders moved to current Hotmart Web positions.")
+    print(f"[SUCCESS] Reorganization complete! {successful_moves} of {len(moves)} items updated.")
+    return {"status": "success", "moved_count": successful_moves}
 
 if __name__ == "__main__":
     run_rename()
