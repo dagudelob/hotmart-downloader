@@ -450,7 +450,10 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
                 completed_count += 1
                 current_done = completed_count
                 porcentaje = int((current_done / total_segmentos) * 100)
-                print(f"\r[DESCARGA VIDEO] [{porcentaje:3d}%] Segment {current_done}/{total_segmentos}", end="", flush=True)
+                try:
+                    print(f"\r[DESCARGA VIDEO] [{porcentaje:3d}%] Segment {current_done}/{total_segmentos}", end="", flush=True)
+                except Exception:
+                    pass
                 if progress_callback:
                     try:
                         progress_callback(current_done, total_segmentos, porcentaje, f"Segment {current_done}/{total_segmentos}")
@@ -461,7 +464,11 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
         with ThreadPoolExecutor(max_workers=8) as executor:
             list(executor.map(download_single_segment, enumerate(targetm3u8.segments, 1)))
 
-        print()  # Finalize carriage return
+        try:
+            print()  # Finalize carriage return
+        except Exception:
+            pass
+
         loga(first_folder, "INFO", f"All {total_segmentos} HLS segments downloaded successfully")
 
         # Download decryption key if exists

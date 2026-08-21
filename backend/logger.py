@@ -12,17 +12,23 @@ def print_color(msg):
     - [INFO] in Orange/Brown (ANSI 256-color code 208)
     - [HTTP], [YTDLP], [FFMPEG], [DOWNLOAD], [WARNING] etc. in Yellow
     """
-    msg_str = str(msg)
-    if "[ERROR]" in msg_str or "[ERROR" in msg_str:
-        print(f"\033[91m{msg_str}\033[0m")
-    elif "[SUCCESS]" in msg_str:
-        print(f"\033[38;5;28m{msg_str}\033[0m")
-    elif "[INFO]" in msg_str:
-        print(f"\033[38;5;208m{msg_str}\033[0m")
-    elif any(tag in msg_str for tag in ["[HTTP]", "[YTDLP]", "[FFMPEG]", "[DOWNLOAD]", "[WARNING]", "[AVISO]", "[REINTENTO]", "[TICKET", "[JWT", "[EMBED", "[HLS", "[DESCARGA VIDEO]"]):
-        print(f"\033[33m{msg_str}\033[0m")
-    else:
-        print(msg_str)
+    try:
+        msg_str = str(msg)
+        if "[ERROR]" in msg_str or "[ERROR" in msg_str:
+            print(f"\033[91m{msg_str}\033[0m")
+        elif "[SUCCESS]" in msg_str:
+            print(f"\033[38;5;28m{msg_str}\033[0m")
+        elif "[INFO]" in msg_str:
+            print(f"\033[38;5;208m{msg_str}\033[0m")
+        elif any(tag in msg_str for tag in ["[HTTP]", "[YTDLP]", "[FFMPEG]", "[DOWNLOAD]", "[WARNING]", "[AVISO]", "[REINTENTO]", "[TICKET", "[JWT", "[EMBED", "[HLS", "[DESCARGA VIDEO]"]):
+            print(f"\033[33m{msg_str}\033[0m")
+        else:
+            print(msg_str)
+    except OSError:
+        pass
+    except Exception:
+        pass
+
 
 def set_debug_log(curso):
     """Initializes the path of the debug log when processing a course."""
