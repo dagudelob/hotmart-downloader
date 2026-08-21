@@ -112,8 +112,55 @@ export default function App() {
 })();`;
   };
 
-  const handleTokenChange = (value: string) => {
+  const performLogin = async (
+    tokenVal: string, 
+    subdomainVal: string, 
+    productIdVal: string, 
+    downloadDirVal: string
+  ) => {
+    setLoading(true);
+    setLoginError('');
+
+    if (!tokenVal) {
+      setLoginError('Please enter the Bearer token.');
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const res = await fetch(`${apiHost}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: tokenVal,
+          subdomain: subdomainVal,
+          product_id: productIdVal,
+          download_dir: downloadDirVal
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unknown auth error.');
+
+      setModules(data.modules || []);
+      setIsAuthenticated(true);
+      
+      // Auto expand first module
+      if (data.modules && data.modules.length > 0) {
+        setExpandedModules({ [data.modules[0].order]: true });
+      }
+    } catch (err: any) {
+      setLoginError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleTokenChange = async (value: string) => {
     const trimmed = value.trim();
+    let newToken = value;
+    let newSubdomain = '';
+    let newProductId = '';
 
     // Option 1: Parse full JSON object if user pastes JSON
     if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
@@ -122,14 +169,15 @@ export default function App() {
         
         // Extract token
         if (parsed.token) {
-          setToken(String(parsed.token).trim());
+          newToken = String(parsed.token).trim();
+          setToken(newToken);
         }
 
         // Extract subdomain (can be string or array)
         if (parsed.subdomain) {
           if (Array.isArray(parsed.subdomain)) {
-            const firstSub = parsed.subdomain[0] || '';
-            setManualSubdomain(firstSub);
+            newSubdomain = parsed.subdomain[0] || '';
+            setManualSubdomain(newSubdomain);
             setSubdomain('');
             // Add all extracted subdomains to subdomains list
             const formatted = parsed.subdomain.map((s: string) => ({
@@ -143,7 +191,8 @@ export default function App() {
               return [...prev, ...newItems];
             });
           } else {
-            setManualSubdomain(String(parsed.subdomain).trim());
+            newSubdomain = String(parsed.subdomain).trim();
+            setManualSubdomain(newSubdomain);
             setSubdomain('');
           }
         }
@@ -151,10 +200,15 @@ export default function App() {
         // Extract product_id (can be string, number or array)
         if (parsed.product_id || parsed.productId) {
           const pid = parsed.product_id || parsed.productId;
-          if (Array.isArray(pid)) {
-            setProductId(String(pid[0]).trim());
-          } else {
-            setProductId(String(pid).trim());
+          newProductId = Array.isArray(pid) ? String(pid[0]).trim() : String(pid).trim();
+          setProductId(newProductId);
+        }
+
+        // If a valid JSON payload with token is pasted, automatically connect/refresh!
+        if (newToken) {
+          const targetSub = newSubdomain || subdomain || manualSubdomain;
+          if (targetSub) {
+            await performLogin(newToken, targetSub, newProductId || productId, downloadDir);
           }
         }
         return;
@@ -169,15 +223,29 @@ export default function App() {
       const subMatch = value.match(/SUBDOMAIN=["']?([^"'\n]+)["']?/);
       const prodMatch = value.match(/PRODUCT_ID=["']?([^"'\n]+)["']?/);
 
-      if (tokenMatch && tokenMatch[1]) setToken(tokenMatch[1].trim());
-      else setToken(value.trim());
+      if (tokenMatch && tokenMatch[1]) {
+        newToken = tokenMatch[1].trim();
+        setToken(newToken);
+      } else {
+        newToken = value.trim();
+        setToken(newToken);
+      }
 
       if (subMatch && subMatch[1]) {
-        setManualSubdomain(subMatch[1].trim());
+        newSubdomain = subMatch[1].trim();
+        setManualSubdomain(newSubdomain);
         setSubdomain('');
       }
       if (prodMatch && prodMatch[1]) {
-        setProductId(prodMatch[1].trim());
+        newProductId = prodMatch[1].trim();
+        setProductId(newProductId);
+      }
+
+      if (newToken) {
+        const targetSub = newSubdomain || subdomain || manualSubdomain;
+        if (targetSub) {
+          await performLogin(newToken, targetSub, newProductId || productId, downloadDir);
+        }
       }
       return;
     }
@@ -276,43 +344,8 @@ export default function App() {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
-    setLoginError('');
-
     const targetSubdomain = subdomain || manualSubdomain;
-    if (!token) {
-      setLoginError('Please enter the Bearer token.');
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const res = await fetch(`${apiHost}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          token,
-          subdomain: targetSubdomain,
-          product_id: productId,
-          download_dir: downloadDir
-        })
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Unknown auth error.');
-
-      setModules(data.modules || []);
-      setIsAuthenticated(true);
-      
-      // Auto expand first module
-      if (data.modules && data.modules.length > 0) {
-        setExpandedModules({ [data.modules[0].order]: true });
-      }
-    } catch (err: any) {
-      setLoginError(err.message);
-    } finally {
-      setLoading(false);
-    }
+    await performLogin(token, targetSubdomain, productId, downloadDir);
   };
 
   const handleLogout = () => {
