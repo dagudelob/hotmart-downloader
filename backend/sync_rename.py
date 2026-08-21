@@ -22,7 +22,8 @@ def clean_empty_directories(path, base_limit):
 
 def run_rename():
     from dotenv import load_dotenv
-    load_dotenv()
+    from utils import get_env_file_path
+    load_dotenv(dotenv_path=get_env_file_path())
     
     subdomain = os.getenv("SUBDOMAIN", "").strip()
     download_dir = os.getenv("DOWNLOAD_DIR", "").strip()

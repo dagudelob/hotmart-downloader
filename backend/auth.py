@@ -9,6 +9,7 @@ import sys
 import time
 import select
 from logger import loga, print_color
+from utils import get_env_file_path
 
 received_token = [None]
 
@@ -60,7 +61,7 @@ class TokenReceiver(http.server.BaseHTTPRequestHandler):
 def update_env_token(token):
     lines = []
     token_written = False
-    env_file = ".env"
+    env_file = get_env_file_path()
     if os.path.exists(env_file):
         with open(env_file, "r", encoding="utf-8") as f:
             for line in f:
@@ -78,7 +79,7 @@ def update_env_token(token):
 def update_env_download_dir(dir_path):
     lines = []
     dir_written = False
-    env_file = ".env"
+    env_file = get_env_file_path()
     if os.path.exists(env_file):
         with open(env_file, "r", encoding="utf-8") as f:
             for line in f:
@@ -111,12 +112,12 @@ def autenticacao(**kwargs):
     authMart.headers[
         'user-agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     
-    # Try reading token, email, and password from .env or temp/.env
+    # Try reading token, email, and password from unified .env
     env_token = ""
     env_email = ""
     env_password = ""
-    env_file = ".env" if os.path.exists(".env") else ("temp/.env" if os.path.exists("temp/.env") else None)
-    if env_file:
+    env_file = get_env_file_path()
+    if os.path.exists(env_file):
         try:
             with open(env_file, "r", encoding="utf-8") as f:
                 for line in f:
@@ -147,6 +148,7 @@ def autenticacao(**kwargs):
                             env_password = v
         except Exception:
             pass
+
     # Also check OS environment variables as fallback
     if not env_token:
         env_token = os.environ.get("TOKEN", "")

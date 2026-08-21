@@ -6,10 +6,11 @@ from dotenv import load_dotenv
 
 # Ensure we can import from local files
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from utils import slugify
+from utils import slugify, get_env_file_path
 from hotmark import fetch_course_navigation
 
-load_dotenv()
+load_dotenv(dotenv_path=get_env_file_path())
+
 
 def bootstrap_snapshot(first_folder, course_structure, snapshot_path):
     """

@@ -22,6 +22,8 @@ from urllib.parse import urljoin, urlparse, parse_qs
 from bs4 import BeautifulSoup  # pip install beautifulsoup4
 import subprocess
 import glob
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 # Import modular helper functions
 from utils import slugify
@@ -146,16 +148,22 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
             pjson = BeautifulSoup(desct, features="html.parser")
             viframe = pjson.find_all("iframe")
             for x, i in enumerate(viframe, start=1):
-                src = i.get("src", "")
+                raw_src = i.get("src", "")
+                src = str(raw_src) if raw_src else ""
+                if not src:
+                    continue
+
+                linkV = ""
                 if 'player.vimeo' in src:
                     loga(first_folder, "INFO", f"[INFO] Vimeo video detected: {src}")
                     linkV = src.split('?')[0] if '?' in src else src
-                    if linkV[-1] == "/":
-                        linkV = linkV.split("/")[-1]
+                    if linkV.endswith("/"):
+                        linkV = linkV.rstrip("/").split("/")[-1]
 
                 elif 'vimeo.com' in src:
                     loga(first_folder, "INFO", f"[INFO] Vimeo video detected: {src}")
-                    vimeoID = src.split('vimeo.com/')[1]
+                    parts = src.split('vimeo.com/')
+                    vimeoID = parts[1] if len(parts) > 1 else ""
                     if "?" in vimeoID:
                         vimeoID = vimeoID.split("?")[0]
                     linkV = "https://player.vimeo.com/video/" + vimeoID
@@ -168,6 +176,9 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
                     loga(first_folder, "INFO", f"[INFO] YouTube video detected: {src}")
                     linkV = src
                 else:
+                    continue
+
+                if not linkV:
                     continue
 
                 print_color(f"[DOWNLOAD] Downloading external class: {video_filename}")
@@ -396,34 +407,59 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
             else:
                 clean_lines.append(line)
 
-        os.makedirs('temp', exist_ok=True)
-        with open('temp/dump.m3u8', 'w', encoding='utf-8') as dump:
+        temp_abs = os.path.abspath('temp')
+        os.makedirs(temp_abs, exist_ok=True)
+        with open(os.path.join(temp_abs, 'dump.m3u8'), 'w', encoding='utf-8') as dump:
             dump.write("\n".join(clean_lines))
 
-        # Download segments
+        # Parallel download of segments
         key_uri = None
-        for idx_seg, segment in enumerate(targetm3u8.segments, 1):
+        for segment in targetm3u8.segments:
             if segment.key and segment.key.uri:
                 key_uri = segment.key.uri
-            
-            seg_rel_uri = segment.uri
+                break
+
+        completed_count = 0
+        count_lock = threading.Lock()
+
+        def download_single_segment(seg_tuple):
+            nonlocal completed_count
+            idx_seg, seg_item = seg_tuple
+            seg_rel_uri = seg_item.uri
             seg_url = seg_rel_uri if seg_rel_uri.startswith("http") else urljoin(variant_url, seg_rel_uri)
             var_q = urlparse(variant_url).query
             if var_q and not urlparse(seg_url).query:
                 seg_url = f"{seg_url}?{var_q}"
 
-            porcentaje = int((idx_seg / total_segmentos) * 100)
-            print(f"\r[DESCARGA VIDEO] [{porcentaje:3d}%] Segment {idx_seg}/{total_segmentos}", end="", flush=True)
-            if progress_callback:
-                try:
-                    progress_callback(idx_seg, total_segmentos, porcentaje, f"Segment {idx_seg}/{total_segmentos}")
-                except Exception:
-                    pass
-
             local_seg_filename = os.path.basename(urlparse(seg_rel_uri).path)
-            frag = authMart.get(seg_url, headers=player_headers)
-            with open("temp/" + local_seg_filename, 'wb') as sfrag:
-                sfrag.write(frag.content)
+            local_seg_path = os.path.join(temp_abs, local_seg_filename)
+
+            # Retry up to 3 times on transient network error
+            for attempt in range(3):
+                try:
+                    frag = authMart.get(seg_url, headers=player_headers, timeout=30)
+                    if frag.status_code == 200:
+                        with open(local_seg_path, 'wb') as sfrag:
+                            sfrag.write(frag.content)
+                        break
+                except Exception:
+                    if attempt < 2:
+                        time.sleep(1)
+
+            with count_lock:
+                completed_count += 1
+                current_done = completed_count
+                porcentaje = int((current_done / total_segmentos) * 100)
+                print(f"\r[DESCARGA VIDEO] [{porcentaje:3d}%] Segment {current_done}/{total_segmentos}", end="", flush=True)
+                if progress_callback:
+                    try:
+                        progress_callback(current_done, total_segmentos, porcentaje, f"Segment {current_done}/{total_segmentos}")
+                    except Exception:
+                        pass
+
+        # Execute downloads with 8 workers in parallel
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            list(executor.map(download_single_segment, enumerate(targetm3u8.segments, 1)))
 
         print()  # Finalize carriage return
         loga(first_folder, "INFO", f"All {total_segmentos} HLS segments downloaded successfully")
@@ -443,11 +479,11 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
             
             local_key_filename = os.path.basename(urlparse(key_uri).path)
             fragkey = authMart.get(key_url, headers=player_headers)
-            with open("temp/" + local_key_filename, 'wb') as skey:
+            with open(os.path.join(temp_abs, local_key_filename), 'wb') as skey:
                 skey.write(fragkey.content)
             print_color("[INFO] Decryption key downloaded successfully")
 
-        # FFMPEG assembly
+        # FFMPEG assembly without os.chdir and without shell=True
         print_color("[FFMPEG] Assembling .mp4 video...")
         if progress_callback:
             try:
@@ -455,14 +491,19 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
             except Exception:
                 pass
         dest_abs = os.path.abspath(folder_path_class_video)
-        cwd_actual = os.getcwd()
-        os.chdir("temp")
-        ffmpegcmd = f'ffmpeg -y -hide_banner -loglevel warning -allowed_extensions ALL -protocol_whitelist file,http,https,tcp,tls,crypto -i dump.m3u8 -c copy "{dest_abs}"'
+        
+        ffmpeg_cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+            "-allowed_extensions", "ALL",
+            "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+            "-i", "dump.m3u8",
+            "-c", "copy",
+            dest_abs
+        ]
 
         loga(first_folder, "INFO", "Executing FFMPEG")
         try:
-            proc = subprocess.run(ffmpegcmd, shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-            os.chdir(cwd_actual)
+            proc = subprocess.run(ffmpeg_cmd, cwd=temp_abs, capture_output=True, text=True, stdin=subprocess.DEVNULL)
             if os.path.exists(dest_abs) and os.path.getsize(dest_abs) > 0:
                 size_mb = os.path.getsize(dest_abs) / (1024 * 1024)
                 print_color(f"[SUCCESS] Video downloaded and saved to: {dest_abs} ({size_mb:.2f} MB)")
@@ -481,16 +522,16 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
                     except Exception:
                         pass
         except Exception as e:
-            os.chdir(cwd_actual)
             print_color(f"[ERROR] Subprocess error: {e}")
 
-        time.sleep(1)
-        for f in glob.glob("temp/*"):
+        time.sleep(0.5)
+        for f in glob.glob(os.path.join(temp_abs, "*")):
             if os.path.isfile(f):
                 try:
                     os.remove(f)
                 except Exception:
                     pass
+
         loga(first_folder, "INFO", "Temporary folder cleared")
 
 
@@ -499,6 +540,8 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
     Downloads description, video attachments, embedded files, and links for a class.
     """
     # 1. Fetch class details (HTML content description, attachments, readings)
+    lesson_json = {}
+    desct = ""
     try:
         resp_page = None
         for attempt in range(2):
@@ -509,7 +552,6 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
                 if attempt == 1:
                     raise
 
-        lesson_json = {}
         if resp_page and resp_page.status_code == 200:
             lesson_json = resp_page.json()
             desct = lesson_json.get('content', '')
@@ -554,7 +596,7 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
     download_class_video(aula, modulo, folder_path_class, first_folder, authMart, nav_headers, dominio, progress_callback=progress_callback)
 
     # 3. Native attachments downloads
-    if not aula[4]['anexos'] and 'lesson_json' in locals():
+    if not aula[4]['anexos'] and lesson_json:
         attachments = lesson_json.get('attachments', [])
         for anexo in attachments:
             aula[4]['anexos'].append([
@@ -844,8 +886,17 @@ def listacursos(authMart, params):
 
     prompt_download_directory()
     wizard_state = 1
+    dominio = ""
+    first_folder = ""
+    nmcurso = ""
+    nav_headers = {}
+    estrutura = {}
+    modo_descarga = "2"
+    clases_a_descargar = []
+    todas_las_clases = []
     
     while True:
+
         if wizard_state == 1:
             cursor_opts = [f"{c['nome']} (subdomain: {c['resource']['subdomain']})" for c in cursosValidos]
             opcao = select_item_cli(cursor_opts, title=f"Cursos disponibles ({len(cursosValidos)} encontrado(s))")

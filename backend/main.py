@@ -17,6 +17,7 @@ import requests
 from fastapi.middleware.cors import CORSMiddleware
 from auth import autenticacao
 from hotmark import download_class_assets, slugify
+from utils import get_env_file_path
 
 app = FastAPI(title="Hotmart Course Downloader Web")
 
@@ -28,6 +29,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Reference to main event loop for thread-safe websocket broadcasts
+main_loop = None
+
+@app.on_event("startup")
+async def on_startup():
+    global main_loop
+    main_loop = asyncio.get_running_loop()
 
 # Global session and configuration
 auth_session = None
@@ -47,8 +56,8 @@ class LoginRequest(BaseModel):
     download_dir: str = ""
 
 def update_env_keys(updates: dict):
-    """Safely updates or adds specified KEY=VALUE pairs in .env without duplicating lines."""
-    env_file = ".env"
+    """Safely updates or adds specified KEY=VALUE pairs in unified .env without duplicating lines."""
+    env_file = get_env_file_path()
     existing_lines = []
     if os.path.exists(env_file):
         try:
@@ -93,26 +102,33 @@ async def broadcast_progress(lesson_id: str, percentage: int, status: str):
         "percentage": percentage,
         "status": status
     }
+    dead_clients = []
     for client in websocket_clients:
         try:
             await client.send_json(message)
         except Exception:
+            dead_clients.append(client)
+    for dead in dead_clients:
+        if dead in websocket_clients:
+            websocket_clients.remove(dead)
+
+def notify_progress(lesson_id: str, percentage: int, status_msg: str):
+    active_downloads[lesson_id] = {
+        "percentage": percentage,
+        "status": status_msg
+    }
+    if main_loop and main_loop.is_running():
+        try:
+            asyncio.run_coroutine_threadsafe(broadcast_progress(lesson_id, percentage, status_msg), main_loop)
+        except Exception:
             pass
 
 def run_download_sync(aula: list, modName: str, folder_path_class: str, first_folder: str, authMart, nav_headers: dict, dominio: str, lesson_id: str):
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    
     def progress_callback(step: int, total: int, percentage: int, status_msg: str = "Downloading..."):
-        active_downloads[lesson_id] = {
-            "percentage": percentage,
-            "status": status_msg
-        }
-        loop.run_until_complete(broadcast_progress(lesson_id, percentage, status_msg))
+        notify_progress(lesson_id, percentage, status_msg)
     
     try:
-        active_downloads[lesson_id] = {"percentage": 0, "status": "Starting..."}
-        loop.run_until_complete(broadcast_progress(lesson_id, 0, "Starting..."))
+        notify_progress(lesson_id, 0, "Starting...")
         
         # Download assets with progress callback injected
         download_class_assets(
@@ -126,18 +142,15 @@ def run_download_sync(aula: list, modName: str, folder_path_class: str, first_fo
             progress_callback=progress_callback
         )
         
-        active_downloads[lesson_id] = {"percentage": 100, "status": "Completed"}
-        loop.run_until_complete(broadcast_progress(lesson_id, 100, "Completed"))
+        notify_progress(lesson_id, 100, "Completed")
     except Exception as e:
-        active_downloads[lesson_id] = {"percentage": 0, "status": f"Error: {str(e)}"}
-        loop.run_until_complete(broadcast_progress(lesson_id, 0, f"Error: {str(e)}"))
-    finally:
-        loop.close()
+        notify_progress(lesson_id, 0, f"Error: {str(e)}")
 
 def start_downloads_background(lesson_ids: List[str]):
     global auth_session, course_structure, domain_subdomain, nav_headers_global
     if not auth_session or not course_structure:
         return
+
 
     # Find matching lessons in the structure
     lessons_to_download = []
@@ -187,10 +200,10 @@ def start_downloads_background(lesson_ids: List[str]):
 
 
 def _read_env_token() -> str:
-    """Read the saved Bearer token from .env file. Supports both KEY=VALUE and KEY: VALUE formats."""
+    """Read the saved Bearer token from unified .env file. Supports both KEY=VALUE and KEY: VALUE formats."""
     env_token = ""
-    env_file = ".env" if os.path.exists(".env") else ("temp/.env" if os.path.exists("temp/.env") else None)
-    if env_file:
+    env_file = get_env_file_path()
+    if os.path.exists(env_file):
         try:
             with open(env_file, "r", encoding="utf-8") as f:
                 for line in f:
@@ -210,6 +223,7 @@ def _read_env_token() -> str:
         except Exception:
             pass
     # Also check OS environment variable as fallback
+
     if not env_token:
         env_token = os.environ.get("TOKEN", "")
     return env_token
@@ -594,9 +608,11 @@ async def api_login(req: LoginRequest):
 async def api_sync_check():
     import subprocess
     try:
-        # Run sync_checker.py in backend directory
+        backend_dir = os.path.dirname(os.path.abspath(__file__))
         cmd = [sys.executable, "sync_checker.py"]
-        res = subprocess.run(cmd, capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(__file__)))
+        res = await asyncio.to_thread(
+            subprocess.run, cmd, capture_output=True, text=True, cwd=backend_dir
+        )
         return {
             "status": "success" if res.returncode == 0 else "error",
             "stdout": res.stdout,
@@ -610,9 +626,11 @@ async def api_sync_check():
 async def api_sync_rename():
     import subprocess
     try:
-        # Run sync_rename.py in backend directory
+        backend_dir = os.path.dirname(os.path.abspath(__file__))
         cmd = [sys.executable, "sync_rename.py"]
-        res = subprocess.run(cmd, capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(__file__)))
+        res = await asyncio.to_thread(
+            subprocess.run, cmd, capture_output=True, text=True, cwd=backend_dir
+        )
         return {
             "status": "success" if res.returncode == 0 else "error",
             "stdout": res.stdout,
@@ -620,6 +638,7 @@ async def api_sync_rename():
         }
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
+
 
 
 @app.get("/api/logs")
