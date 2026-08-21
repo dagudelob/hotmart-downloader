@@ -15,9 +15,8 @@ import requests
 
 
 from fastapi.middleware.cors import CORSMiddleware
-from auth import autenticacao
-from hotmark import download_class_assets, slugify
-from utils import get_env_file_path
+from hotmark import download_class_assets
+from utils import get_env_file_path, slugify, clean_slug_name, resolve_course_folder
 
 app = FastAPI(title="Hotmart Course Downloader Web")
 
@@ -487,13 +486,27 @@ async def api_login(req: LoginRequest):
                 ])
                 
         # Format course data for Frontend listing, including local download detection
-        import glob
-        sub_clean = domain_subdomain
-        first_folder = sub_clean if sub_clean.startswith("universo-hot-") else f"universo-hot-{sub_clean}"
-        
         download_dir = os.getenv('DOWNLOAD_DIR', '').strip()
-        if download_dir:
-            first_folder = os.path.join(download_dir, first_folder)
+        first_folder = resolve_course_folder(domain_subdomain, download_dir)
+        
+        # Build global index of all .mp4 files and folder slugs on disk
+        disk_mp4_map = {}
+        if os.path.exists(first_folder):
+            for root, _, files in os.walk(first_folder):
+                for f in files:
+                    if f.endswith(".mp4"):
+                        f_path = os.path.join(root, f)
+                        try:
+                            if os.path.getsize(f_path) > 0:
+                                p_dir = os.path.basename(root)
+                                c_dir_slug = clean_slug_name(p_dir)
+                                c_file_slug = clean_slug_name(f)
+                                if c_dir_slug:
+                                    disk_mp4_map.setdefault(c_dir_slug, []).append(f_path)
+                                if c_file_slug and c_file_slug != c_dir_slug:
+                                    disk_mp4_map.setdefault(c_file_slug, []).append(f_path)
+                        except Exception:
+                            pass
         
         # Cache list of directories in first_folder to make match robust against index shifts
         existing_mods = {}
@@ -505,6 +518,16 @@ async def api_login(req: LoginRequest):
                         existing_mods[parts[1]] = d
                     else:
                         existing_mods[d] = d
+
+        # Load snapshot if available
+        snapshot_path = os.path.join(first_folder, "download_snapshot.json")
+        snapshot_data = {}
+        if os.path.exists(snapshot_path):
+            try:
+                with open(snapshot_path, "r", encoding="utf-8") as sf:
+                    snapshot_data = json.load(sf)
+            except Exception:
+                pass
 
         formatted_modules = []
         for mod_order in sorted(course_structure.keys()):
@@ -532,6 +555,7 @@ async def api_login(req: LoginRequest):
                 for lesson in lessons:
                     lesson_order = lesson[0]
                     lesson_name = lesson[1]
+                    lesson_id_str = str(lesson[2])
                     
                     lesson_slug_base = slugify(lesson_name)
                     if lesson_slug_base in existing_classes:
@@ -542,29 +566,23 @@ async def api_login(req: LoginRequest):
                     class_folder = os.path.join(actual_mod_path, actual_class_dir)
                     
                     downloaded_status = False
+                    misplaced = False
                     has_video = lesson[6].get("has_video_meta", False)
                     has_pdf = False
                     has_attached = lesson[6].get("has_attachment_meta", False)
                     
-                    # Check snapshot if available
-                    snapshot_path = os.path.join(first_folder, "download_snapshot.json")
-                    lesson_id_str = str(lesson[2])
-                    
-                    if os.path.exists(snapshot_path):
-                        try:
-                            with open(snapshot_path, "r", encoding="utf-8") as sf:
-                                snap_data = json.load(sf)
-                                if lesson_id_str in snap_data:
-                                    rel_p = snap_data[lesson_id_str].get("relative_path", "")
-                                    full_p = os.path.join(first_folder, rel_p)
-                                    if os.path.exists(full_p) and os.path.getsize(full_p) > 0:
-                                        downloaded_status = True
-                                        has_video = True
-                        except Exception:
-                            pass
+                    # 1. Check snapshot by ID
+                    if lesson_id_str in snapshot_data:
+                        rel_p = snapshot_data[lesson_id_str].get("relative_path", "")
+                        full_p = os.path.join(first_folder, rel_p)
+                        if os.path.exists(full_p) and os.path.getsize(full_p) > 0:
+                            downloaded_status = True
+                            has_video = True
+                            if not full_p.startswith(os.path.abspath(class_folder)):
+                                misplaced = True
 
+                    # 2. Check direct expected folder
                     if not downloaded_status and os.path.exists(class_folder):
-                        # Recursive check for any mp4 in class_folder or subfolders
                         for root, _, files in os.walk(class_folder):
                             for f in files:
                                 if f.endswith(".mp4"):
@@ -572,10 +590,23 @@ async def api_login(req: LoginRequest):
                                     if os.path.getsize(f_path) > 0:
                                         downloaded_status = True
                                         has_video = True
+                                        misplaced = False
                                         break
                             if downloaded_status:
                                 break
 
+                    # 3. Check cross-module search on disk by clean slug name
+                    if not downloaded_status:
+                        clean_target = clean_slug_name(lesson_name)
+                        if clean_target and clean_target in disk_mp4_map:
+                            matching_files = disk_mp4_map[clean_target]
+                            if matching_files and os.path.exists(matching_files[0]) and os.path.getsize(matching_files[0]) > 0:
+                                downloaded_status = True
+                                has_video = True
+                                misplaced = True
+
+                    # Check for materials
+                    if os.path.exists(class_folder):
                         materials_folder = os.path.join(class_folder, "Materials")
                         if os.path.exists(materials_folder):
                             mat_files = os.listdir(materials_folder)
@@ -589,6 +620,7 @@ async def api_login(req: LoginRequest):
                         "name": lesson_name,
                         "id": lesson[2],
                         "downloaded": downloaded_status,
+                        "misplaced": misplaced,
                         "has_video": has_video,
                         "has_pdf": has_pdf,
                         "has_attached": has_attached
@@ -613,10 +645,26 @@ async def api_sync_check():
         res = await asyncio.to_thread(
             subprocess.run, cmd, capture_output=True, text=True, cwd=backend_dir
         )
+        
+        # Check if sync_actions.json exists to load structured action plan
+        subdomain = os.getenv("SUBDOMAIN", "").strip()
+        download_dir = os.getenv("DOWNLOAD_DIR", "").strip()
+        first_folder = resolve_course_folder(subdomain, download_dir)
+        actions_path = os.path.join(first_folder, "sync_actions.json")
+        
+        actions_data = None
+        if os.path.exists(actions_path):
+            try:
+                with open(actions_path, "r", encoding="utf-8") as f:
+                    actions_data = json.load(f)
+            except Exception:
+                pass
+
         return {
             "status": "success" if res.returncode == 0 else "error",
             "stdout": res.stdout,
-            "stderr": res.stderr
+            "stderr": res.stderr,
+            "actions": actions_data
         }
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
@@ -638,6 +686,7 @@ async def api_sync_rename():
         }
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
+
 
 
 

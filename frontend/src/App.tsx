@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Lock, ListVideo, FileSearch, Terminal } from 'lucide-react';
-import type { Module, SubdomainItem, DownloadProgress } from './types';
+import type { Module, SubdomainItem, DownloadProgress, SyncActionsReport } from './types';
 import { Navbar } from './components/Navbar';
 import { TokenScriptModal } from './components/TokenScriptModal';
 import { AuthCard } from './components/AuthCard';
@@ -24,6 +24,7 @@ export default function App() {
   const [syncChecking, setSyncChecking] = useState(false);
   const [syncRenaming, setSyncRenaming] = useState(false);
   const [auditOutput, setAuditOutput] = useState<string | null>(null);
+  const [actionsReport, setActionsReport] = useState<SyncActionsReport | null>(null);
   
   const [modules, setModules] = useState<Module[]>([]);
   const [selectedLessonIds, setSelectedLessonIds] = useState<Set<string>>(new Set());
@@ -462,6 +463,9 @@ export default function App() {
       if (res.ok) {
         const out = `=== AUDIT DISK VS WEB RESULT ===\n\nSTDOUT:\n${data.stdout || '(Empty)'}\n\nSTDERR:\n${data.stderr || '(Empty)'}`;
         setAuditOutput(out);
+        if (data.actions) {
+          setActionsReport(data.actions);
+        }
         setLogs(prev => `${out}\n\n${prev}`);
       } else {
         const errOut = `Audit error: ${data.error || 'Failed to check sync'}`;
@@ -475,7 +479,7 @@ export default function App() {
   };
 
   const runSyncRename = async () => {
-    if (!confirm('¿Estás seguro de que deseas renombrar y mover los archivos físicamente en el disco?')) return;
+    if (!confirm('¿Estás seguro de que deseas renombrar y mover los archivos físicamente en el disco hacia las carpetas correctas de la web?')) return;
     setSyncRenaming(true);
     try {
       const res = await fetch(`${apiHost}/api/sync/rename`, { method: 'POST' });
@@ -483,6 +487,7 @@ export default function App() {
       if (res.ok) {
         const out = `=== REORGANIZATION OUTPUT ===\n\nSTDOUT:\n${data.stdout || '(Empty)'}\n\nSTDERR:\n${data.stderr || '(Empty)'}`;
         setLogs(prev => `${out}\n\n${prev}`);
+        setActionsReport(null);
         setActiveTab('logs');
         await refreshCourseData();
       } else {
@@ -494,6 +499,7 @@ export default function App() {
       setSyncRenaming(false);
     }
   };
+
 
   return (
     <div className="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans selection:bg-brand-500/30 selection:text-white">
@@ -650,8 +656,11 @@ export default function App() {
               {activeTab === 'audit' && (
                 <AuditViewer
                   auditOutput={auditOutput}
+                  actionsReport={actionsReport}
                   syncChecking={syncChecking}
+                  syncRenaming={syncRenaming}
                   onRunSyncCheck={runSyncCheck}
+                  onRunSyncRename={runSyncRename}
                 />
               )}
 

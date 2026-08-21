@@ -3,6 +3,11 @@ import sys
 import json
 import shutil
 
+# Ensure we can import from local files
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from utils import get_env_file_path, resolve_course_folder
+
+
 def clean_empty_directories(path, base_limit):
     """Recursively removes empty directories up to the base limit."""
     if not os.path.exists(path) or not os.path.isdir(path):
@@ -14,15 +19,14 @@ def clean_empty_directories(path, base_limit):
         if not os.listdir(path):
             os.rmdir(path)
             print(f"  [CLEANUP] Removed empty directory: {os.path.relpath(path, base_limit)}")
-            # Try parent directory
             parent = os.path.dirname(path)
             clean_empty_directories(parent, base_limit)
     except Exception as e:
         print(f"  [WARNING] Failed to remove directory {path}: {e}")
 
+
 def run_rename():
     from dotenv import load_dotenv
-    from utils import get_env_file_path
     load_dotenv(dotenv_path=get_env_file_path())
     
     subdomain = os.getenv("SUBDOMAIN", "").strip()
@@ -32,9 +36,7 @@ def run_rename():
         print("[ERROR] SUBDOMAIN must be set in .env")
         sys.exit(1)
 
-    first_folder = subdomain if subdomain.startswith("universo-hot-") else f"universo-hot-{subdomain}"
-    if download_dir:
-        first_folder = os.path.join(download_dir, first_folder)
+    first_folder = resolve_course_folder(subdomain, download_dir)
 
     if not os.path.exists(first_folder):
         print(f"[ERROR] Target folder '{first_folder}' does not exist.")
@@ -44,7 +46,7 @@ def run_rename():
     snapshot_path = os.path.join(first_folder, "download_snapshot.json")
 
     if not os.path.exists(actions_path):
-        print("[ERROR] No sync action plan found. Please run 'python sync_checker.py' first.")
+        print("[ERROR] No sync action plan found. Please run 'Audit Disk vs Web' first.")
         sys.exit(1)
 
     try:
@@ -57,8 +59,10 @@ def run_rename():
     moves = actions.get("moves", [])
     if not moves:
         print("[INFO] No pending move actions to execute.")
-        # Cleanup
-        os.remove(actions_path)
+        try:
+            os.remove(actions_path)
+        except Exception:
+            pass
         sys.exit(0)
 
     # Load snapshot to update it
@@ -70,7 +74,7 @@ def run_rename():
         except Exception:
             pass
 
-    print(f"[INFO] Commencing reorganization of {len(moves)} items...")
+    print(f"[INFO] Commencing reorganization of {len(moves)} items based on Hotmart Web layout...")
     print("=" * 80)
 
     successful_moves = 0
@@ -79,41 +83,57 @@ def run_rename():
     for idx, move in enumerate(moves, 1):
         curr_rel = move["current_path"]
         exp_rel = move["expected_path"]
-        lesson_id = move["lesson_id"]
+        curr_dir_rel = move.get("current_dir") or os.path.dirname(curr_rel)
+        exp_dir_rel = move.get("expected_dir") or os.path.dirname(exp_rel)
+        expected_filename = move.get("expected_filename") or os.path.basename(exp_rel)
+        lesson_id = str(move["lesson_id"])
         name = move["name"]
 
         curr_full = os.path.join(first_folder, curr_rel)
         exp_full = os.path.join(first_folder, exp_rel)
+        curr_dir_full = os.path.join(first_folder, curr_dir_rel)
+        exp_dir_full = os.path.join(first_folder, exp_dir_rel)
 
-        if not os.path.exists(curr_full):
-            print(f"  [SKIP] File not found: {curr_rel}")
+        if not os.path.exists(curr_full) and not os.path.exists(curr_dir_full):
+            print(f"  [SKIP] Source not found: {curr_rel}")
             continue
 
-        curr_dir = os.path.dirname(curr_full)
-        exp_dir = os.path.dirname(exp_full)
-
-        # Create expected directory structure
-        if not os.path.exists(exp_dir):
-            os.makedirs(exp_dir)
+        # Create expected destination directory
+        os.makedirs(exp_dir_full, exist_ok=True)
 
         print(f"  [{idx}/{len(moves)}] Moving files for: '{name}'")
-        
-        # Move all contents of the lesson folder (video, HTML description, Materials folder, etc.)
+        print(f"       From: {curr_dir_rel}")
+        print(f"       To  : {exp_dir_rel}")
+
         try:
-            for item in os.listdir(curr_dir):
-                src_item = os.path.join(curr_dir, item)
-                dst_item = os.path.join(exp_dir, item)
-                
-                if os.path.isdir(src_item) and item == "Materials":
-                    # Merge materials folders if destination already exists
-                    if os.path.exists(dst_item):
-                        for file_in_mat in os.listdir(src_item):
-                            shutil.move(os.path.join(src_item, file_in_mat), os.path.join(dst_item, file_in_mat))
-                        os.rmdir(src_item)
+            # If moving an entire folder
+            if os.path.exists(curr_dir_full) and os.path.isdir(curr_dir_full):
+                for item in os.listdir(curr_dir_full):
+                    src_item = os.path.join(curr_dir_full, item)
+                    
+                    # If this is the video file and its target filename changed
+                    if item.endswith(".mp4"):
+                        dst_item = os.path.join(exp_dir_full, expected_filename)
+                    elif item == "Materials" and os.path.isdir(src_item):
+                        dst_item = os.path.join(exp_dir_full, "Materials")
+                        if os.path.exists(dst_item):
+                            for file_in_mat in os.listdir(src_item):
+                                shutil.move(os.path.join(src_item, file_in_mat), os.path.join(dst_item, file_in_mat))
+                            os.rmdir(src_item)
+                            continue
+                        else:
+                            dst_item = os.path.join(exp_dir_full, "Materials")
                     else:
-                        shutil.move(src_item, dst_item)
-                else:
+                        dst_item = os.path.join(exp_dir_full, item)
+
                     shutil.move(src_item, dst_item)
+
+                directories_to_clean.add(curr_dir_full)
+                parent_old_mod = os.path.dirname(curr_dir_full)
+                directories_to_clean.add(parent_old_mod)
+            elif os.path.exists(curr_full):
+                shutil.move(curr_full, exp_full)
+                directories_to_clean.add(os.path.dirname(curr_full))
 
             # Update snapshot
             if os.path.exists(exp_full):
@@ -122,9 +142,8 @@ def run_rename():
                     "file_size": os.path.getsize(exp_full),
                     "relative_path": exp_rel
                 }
-            
+
             successful_moves += 1
-            directories_to_clean.add(curr_dir)
         except Exception as e:
             print(f"    [ERROR] Failed to move '{name}': {e}")
 
@@ -135,17 +154,17 @@ def run_rename():
     # Clean up empty parent directories
     print("\nCleaning up empty directories...")
     print("-" * 50)
-    for d in directories_to_clean:
+    for d in sorted(directories_to_clean, key=len, reverse=True):
         clean_empty_directories(d, first_folder)
 
-    # Delete actions plan file
+    # Delete action plan
     try:
         os.remove(actions_path)
     except Exception:
         pass
 
     print("=" * 80)
-    print(f"[SUCCESS] Reorganization complete! {successful_moves} of {len(moves)} items updated.")
+    print(f"[SUCCESS] Reorganization complete! {successful_moves} of {len(moves)} lesson folders moved to current Hotmart Web positions.")
 
 if __name__ == "__main__":
     run_rename()

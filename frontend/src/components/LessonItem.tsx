@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckSquare, Square, CheckCircle2 } from 'lucide-react';
+import { CheckSquare, Square, CheckCircle2, FolderSync } from 'lucide-react';
 import type { Lesson, DownloadProgress } from '../types';
 
 interface LessonItemProps {
@@ -24,7 +24,7 @@ export const LessonItem: React.FC<LessonItemProps> = ({
           <button 
             type="button"
             onClick={() => onToggleSelect(lesson.id)}
-            className="text-slate-400 hover:text-brand-500 transition-colors"
+            className="text-slate-400 hover:text-brand-500 transition-colors cursor-pointer"
           >
             {isSelected ? (
               <CheckSquare className="w-4 h-4 text-brand-500" />
@@ -46,10 +46,20 @@ export const LessonItem: React.FC<LessonItemProps> = ({
 
           {/* Status badge */}
           {lesson.downloaded && (
-            <span className="flex items-center gap-1 text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 px-2 py-0.5 rounded border border-emerald-500/20">
-              <CheckCircle2 className="w-2.5 h-2.5" />
-              Downloaded
-            </span>
+            lesson.misplaced ? (
+              <span 
+                className="flex items-center gap-1 text-[10px] font-semibold bg-amber-500/10 text-amber-400 px-2 py-0.5 rounded border border-amber-500/30 cursor-help"
+                title="This class is downloaded on disk but sits in an old/moved module folder. Run 'Disk vs Web Audit' to sync it."
+              >
+                <FolderSync className="w-3 h-3 text-amber-400 animate-pulse" />
+                Downloaded (Misplaced)
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 px-2 py-0.5 rounded border border-emerald-500/20">
+                <CheckCircle2 className="w-2.5 h-2.5" />
+                Downloaded
+              </span>
+            )
           )}
           
           {downloadProgress && downloadProgress.status !== 'Completed' && (
