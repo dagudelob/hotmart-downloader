@@ -80,100 +80,142 @@ def bootstrap_snapshot(first_folder, course_structure, snapshot_path):
     return snapshot
 
 
-def check_sync():
-    token = os.getenv("TOKEN", "").strip()
+def run_sync_audit(
+    auth_session=None,
+    course_structure_input=None,
+    subdomain=None,
+    product_id=None,
+    download_dir=None,
+    token=None
+):
+    """
+    Core engine performing Disk vs Web Ground Truth comparison.
+    Supports in-memory session/structure or fallback to environment variables.
+    """
+    load_dotenv(dotenv_path=get_env_file_path())
+    
+    if not token:
+        token = os.getenv("TOKEN", "").strip()
     if token.startswith("TOKEN="):
         token = token.split("=", 1)[1].strip().strip("\"'")
     if token.startswith("Bearer "):
         token = token.replace("Bearer ", "").strip()
         
-    subdomain = os.getenv("SUBDOMAIN", "").strip()
-    product_id = os.getenv("PRODUCT_ID", "").strip()
-    download_dir = os.getenv("DOWNLOAD_DIR", "").strip()
+    if not subdomain:
+        subdomain = os.getenv("SUBDOMAIN", "").strip()
+    if not product_id:
+        product_id = os.getenv("PRODUCT_ID", "").strip()
+    if not download_dir:
+        download_dir = os.getenv("DOWNLOAD_DIR", "").strip()
 
-    if not token or not subdomain:
-        print("[ERROR] TOKEN and SUBDOMAIN must be set in .env")
-        sys.exit(1)
+    if not subdomain:
+        raise ValueError("SUBDOMAIN must be provided or set in .env")
 
     first_folder = resolve_course_folder(subdomain, download_dir)
 
     if not os.path.exists(first_folder):
-        print(f"[ERROR] Target download folder '{first_folder}' does not exist.")
-        sys.exit(1)
+        os.makedirs(first_folder, exist_ok=True)
 
     snapshot_path = os.path.join(first_folder, "download_snapshot.json")
     actions_path = os.path.join(first_folder, "sync_actions.json")
 
-    # Fetch latest structure from API (Ground Truth)
-    import requests
-    auth_session = requests.Session()
-    auth_session.headers.update({
-        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "authorization": f"Bearer {token}",
-        "origin": f"https://{subdomain}.club.hotmart.com",
-        "referer": f"https://{subdomain}.club.hotmart.com/",
-        "club": subdomain
-    })
-
-    nav_headers = {
-        "authority": "api-club-course-consumption-gateway-ga.cb.hotmart.com",
-        "accept": "application/json, text/plain, */*",
-        "origin": f"https://{subdomain}.club.hotmart.com",
-        "referer": f"https://{subdomain}.club.hotmart.com/",
-        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "authorization": f"Bearer {token}",
-        "x-product-id": product_id
-    }
-
-    print("[INFO] Fetching latest course structure from Hotmart Web API (Ground Truth)...")
-    try:
-        curso = fetch_course_navigation(auth_session, subdomain, nav_headers)
-    except Exception as e:
-        print(f"[ERROR] API fetch failed: {e}")
-        sys.exit(1)
-
-    # Parse newest API structure and flat destination list
     course_structure = {}
     available_destinations = []
-    
-    modules = curso.get('modules') or curso.get('data') or []
-    for idx_mod, mod in enumerate(modules, start=1):
-        mod_name = mod.get('name') or f"Modulo_{idx_mod}"
-        mod_order = mod.get('moduleOrder') or mod.get('order') or idx_mod
-        mod_slug = f"{slugify(str(mod_order))}_{slugify(mod_name)}"
-        
-        if mod_order not in course_structure:
-            course_structure[mod_order] = {}
-        if mod_name not in course_structure[mod_order]:
-            course_structure[mod_order][mod_name] = []
-            
-        pages = mod.get('pages') or mod.get('lessons') or []
-        for idx_page, page in enumerate(pages, start=1):
-            page_name = page.get('name') or f"Clase_{idx_page}"
-            page_order = page.get('pageOrder') or page.get('order') or idx_page
-            page_hash = page.get('hash') or page.get('id')
-            
-            class_slug = f"{slugify(str(page_order))}.{slugify(page_name)}"
-            expected_filename = f"{slugify(str(page_order))}.{slugify(page_name)}.mp4"
-            expected_dir = os.path.join(mod_slug, class_slug)
-            expected_path = os.path.join(expected_dir, expected_filename)
-            
-            course_structure[mod_order][mod_name].append([
-                page_order, page_name, page_hash, {"videos": []}, {"anexos": []}, {"links": []},
-                {"has_video_meta": bool(page.get('hasVideo')), "has_attachment_meta": bool(page.get('hasAttachment'))}
-            ])
-            
-            available_destinations.append({
-                "lesson_id": str(page_hash),
-                "module_order": mod_order,
-                "module_name": mod_name,
-                "lesson_order": page_order,
-                "lesson_name": page_name,
-                "expected_dir": expected_dir,
-                "expected_path": expected_path,
-                "expected_filename": expected_filename,
-                "label": f"M{mod_order}.{page_order} - {page_name} ({mod_name})"
+
+    # If course structure is already provided in memory, use it
+    if course_structure_input:
+        course_structure = course_structure_input
+        for mod_order in sorted(course_structure.keys()):
+            for mod_name, lessons in course_structure[mod_order].items():
+                mod_slug = f"{slugify(str(mod_order))}_{slugify(mod_name)}"
+                for lesson in lessons:
+                    page_order = lesson[0]
+                    page_name = lesson[1]
+                    page_hash = str(lesson[2])
+                    
+                    class_slug = f"{slugify(str(page_order))}.{slugify(page_name)}"
+                    expected_filename = f"{slugify(str(page_order))}.{slugify(page_name)}.mp4"
+                    expected_dir = os.path.join(mod_slug, class_slug)
+                    expected_path = os.path.join(expected_dir, expected_filename)
+
+                    available_destinations.append({
+                        "lesson_id": page_hash,
+                        "module_order": mod_order,
+                        "module_name": mod_name,
+                        "lesson_order": page_order,
+                        "lesson_name": page_name,
+                        "expected_dir": expected_dir,
+                        "expected_path": expected_path,
+                        "expected_filename": expected_filename,
+                        "label": f"M{mod_order}.{page_order} - {page_name} ({mod_name})"
+                    })
+    else:
+        # Fetch latest structure from API (Ground Truth)
+        if not token and not auth_session:
+            raise ValueError("TOKEN must be provided or set in .env")
+
+        import requests
+        if not auth_session:
+            auth_session = requests.Session()
+            auth_session.headers.update({
+                "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "authorization": f"Bearer {token}",
+                "origin": f"https://{subdomain}.club.hotmart.com",
+                "referer": f"https://{subdomain}.club.hotmart.com/",
+                "club": subdomain
             })
+
+        nav_headers = {
+            "authority": "api-club-course-consumption-gateway-ga.cb.hotmart.com",
+            "accept": "application/json, text/plain, */*",
+            "origin": f"https://{subdomain}.club.hotmart.com",
+            "referer": f"https://{subdomain}.club.hotmart.com/",
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "authorization": f"Bearer {token}",
+            "x-product-id": product_id
+        }
+
+        print("[INFO] Fetching latest course structure from Hotmart Web API (Ground Truth)...")
+        curso = fetch_course_navigation(auth_session, subdomain, nav_headers)
+
+        modules = curso.get('modules') or curso.get('data') or []
+        for idx_mod, mod in enumerate(modules, start=1):
+            mod_name = mod.get('name') or f"Modulo_{idx_mod}"
+            mod_order = mod.get('moduleOrder') or mod.get('order') or idx_mod
+            mod_slug = f"{slugify(str(mod_order))}_{slugify(mod_name)}"
+            
+            if mod_order not in course_structure:
+                course_structure[mod_order] = {}
+            if mod_name not in course_structure[mod_order]:
+                course_structure[mod_order][mod_name] = []
+                
+            pages = mod.get('pages') or mod.get('lessons') or []
+            for idx_page, page in enumerate(pages, start=1):
+                page_name = page.get('name') or f"Clase_{idx_page}"
+                page_order = page.get('pageOrder') or page.get('order') or idx_page
+                page_hash = page.get('hash') or page.get('id')
+                
+                class_slug = f"{slugify(str(page_order))}.{slugify(page_name)}"
+                expected_filename = f"{slugify(str(page_order))}.{slugify(page_name)}.mp4"
+                expected_dir = os.path.join(mod_slug, class_slug)
+                expected_path = os.path.join(expected_dir, expected_filename)
+                
+                course_structure[mod_order][mod_name].append([
+                    page_order, page_name, page_hash, {"videos": []}, {"anexos": []}, {"links": []},
+                    {"has_video_meta": bool(page.get('hasVideo')), "has_attachment_meta": bool(page.get('hasAttachment'))}
+                ])
+                
+                available_destinations.append({
+                    "lesson_id": str(page_hash),
+                    "module_order": mod_order,
+                    "module_name": mod_name,
+                    "lesson_order": page_order,
+                    "lesson_name": page_name,
+                    "expected_dir": expected_dir,
+                    "expected_path": expected_path,
+                    "expected_filename": expected_filename,
+                    "label": f"M{mod_order}.{page_order} - {page_name} ({mod_name})"
+                })
 
     # Load or bootstrap snapshot
     if os.path.exists(snapshot_path):
@@ -385,26 +427,18 @@ def check_sync():
     print(f"  🔴 Missing (Needs Download)   : {len(actions['missing'])}")
     print("=" * 80)
 
-    if actions["moves"]:
-        print(f"\nPROPOSED AUTOMATIC MOVES ({len(actions['moves'])} classes):")
-        for move in actions["moves"][:10]:
-            print(f"  • [MOVE ({move['confidence']}%) '{move['name']}'")
-            print(f"    From: {move['current_dir']}")
-            print(f"    To  : {move['expected_dir']}")
-        if len(actions["moves"]) > 10:
-            print(f"  ... and {len(actions['moves']) - 10} more moves.")
+    return actions
 
-    if actions["orphans"]:
-        print(f"\nVIDEOS ACÉFALOS EN DISCO ({len(actions['orphans'])} archivos):")
-        for orphan in actions["orphans"][:10]:
-            print(f"  • [ACÉFALO] '{orphan['filename']}' ({orphan['current_dir']})")
-            if orphan.get("suggested_lesson_name"):
-                print(f"    💡 Sugerencia Regex ({orphan['confidence']}%): '{orphan['suggested_lesson_name']}'")
-        if len(actions["orphans"]) > 10:
-            print(f"  ... and {len(actions['orphans']) - 10} more orphan videos.")
 
-    print(f"\n[INFO] Action plan saved to: {actions_path}")
-    print("[ACTION REQUIRED] Review in the Web App and click 'Apply Reorganization' or assign destinations.")
+def check_sync():
+    """CLI entrypoint."""
+    try:
+        actions = run_sync_audit()
+        print(f"\n[SUCCESS] Audit complete. Found {len(actions['moves'])} moves, {len(actions['orphans'])} orphans.")
+    except Exception as e:
+        print(f"[ERROR] Sync audit failed: {e}")
+        sys.exit(1)
+
 
 if __name__ == "__main__":
     check_sync()

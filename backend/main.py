@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from hotmark import download_class_assets
 from utils import get_env_file_path, slugify, clean_slug_name, resolve_course_folder
 from sync_rename import run_rename
+from sync_checker import run_sync_audit
 
 app = FastAPI(title="Hotmart Course Downloader Web")
 
@@ -640,36 +641,37 @@ async def api_login(req: LoginRequest):
 
 @app.post("/api/sync/check")
 async def api_sync_check():
-    import subprocess
+    global auth_session, course_structure, domain_subdomain
     try:
-        backend_dir = os.path.dirname(os.path.abspath(__file__))
-        cmd = [sys.executable, "sync_checker.py"]
-        res = await asyncio.to_thread(
-            subprocess.run, cmd, capture_output=True, text=True, cwd=backend_dir
+        subdomain = domain_subdomain or os.getenv("SUBDOMAIN", "").strip()
+        download_dir = os.getenv("DOWNLOAD_DIR", "").strip()
+        
+        # Execute audit with in-memory session/structure when available
+        actions_data = await asyncio.to_thread(
+            run_sync_audit,
+            auth_session=auth_session,
+            course_structure_input=course_structure,
+            subdomain=subdomain,
+            download_dir=download_dir
         )
         
-        # Check if sync_actions.json exists to load structured action plan
-        subdomain = os.getenv("SUBDOMAIN", "").strip()
-        download_dir = os.getenv("DOWNLOAD_DIR", "").strip()
-        first_folder = resolve_course_folder(subdomain, download_dir)
-        actions_path = os.path.join(first_folder, "sync_actions.json")
-        
-        actions_data = None
-        if os.path.exists(actions_path):
-            try:
-                with open(actions_path, "r", encoding="utf-8") as f:
-                    actions_data = json.load(f)
-            except Exception:
-                pass
+        stdout_msg = (
+            f"=== SYNC AUDIT COMPLETE ===\n"
+            f"  🟢 Correct Location : {len(actions_data.get('ok', []))}\n"
+            f"  🟡 Auto Moves        : {len(actions_data.get('moves', []))}\n"
+            f"  🟣 Orphan Videos    : {len(actions_data.get('orphans', []))}\n"
+            f"  🔴 Missing Classes  : {len(actions_data.get('missing', []))}\n"
+        )
 
         return {
-            "status": "success" if res.returncode == 0 else "error",
-            "stdout": res.stdout,
-            "stderr": res.stderr,
+            "status": "success",
+            "stdout": stdout_msg,
+            "stderr": "",
             "actions": actions_data
         }
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return JSONResponse(status_code=500, content={"error": str(e), "stdout": f"[ERROR] {str(e)}", "actions": None})
+
 
 
 class SyncRenamePayload(BaseModel):
