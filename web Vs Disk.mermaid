@@ -1,0 +1,63 @@
+flowchart TD
+    subgraph Inputs ["1. Fuentes de Datos"]
+        WebAPI["🌐 API Hotmart (Ground Truth)<br>Lista oficial de Módulos y Clases"]
+        Snapshot["📄 download_snapshot.json<br>Huellas digitales (lesson_id, file_size exacto)"]
+        DiskScan["💾 Escaneo de Disco Local<br>283 videos indexados por file_size"]
+    end
+
+    subgraph SizeFirstEngine ["2. Motor Size-First + Similitud Semántica"]
+        Loop["Iterar cada clase de la Web<br>(Módulo, Nombre, lesson_id)"]
+        
+        HasSnapshot{"¿La lección tiene<br>file_size en Snapshot?"}
+        
+        subgraph Stage1 ["Fase 1: Análisis Primario por Tamaño"]
+            MatchSize{"¿Existe archivo en disco<br>con exactamente ese tamaño?"}
+        end
+        
+        subgraph Stage2 ["Fase 2: Validación por Similitud de Nombre"]
+            CheckName{"¿Similitud de nombres o tokens?<br>(Limpia números de orden y stopwords)"}
+            HighConf["Confianza 99%<br>Identificación exacta confirmada"]
+            CheckLoc{"¿Ya está en la ruta esperada<br>Modulo/Clase/Clase.mp4?"}
+        end
+
+        subgraph Stage3 ["Fase 3: Fallback para archivos sin Snapshot"]
+            ModuleScopedMatch{"Búsqueda léxica estricta<br>restringida a su Módulo Padre"}
+        end
+    end
+
+    subgraph OutputBuckets ["3. Clasificación de Resultados"]
+        OK["🟢 OK (En ubicación y nombre correctos)"]
+        Move["🟡 Auto-Moves (Reubicar / Renombrar con certeza)"]
+        Missing["🔴 Missing (Realmente no existe, descargar)"]
+        Orphans["🟣 Huérfanos (Archivos sobrantes en disco)"]
+    end
+
+    Inputs --> SizeFirstEngine
+    WebAPI --> Loop
+    Snapshot --> HasSnapshot
+    DiskScan --> MatchSize
+
+    Loop --> HasSnapshot
+    
+    HasSnapshot -- Sí --> MatchSize
+    HasSnapshot -- No --> ModuleScopedMatch
+
+    MatchSize -- "Tamaño Coincide (99.6% único)" --> CheckName
+    MatchSize -- "No hay archivo con ese peso" --> ModuleScopedMatch
+
+    CheckName -- "Alta Similitud" --> HighConf
+    CheckName -- "Baja Similitud (Renombrado radical)" --> Move
+    HighConf --> CheckLoc
+
+    CheckLoc -- "Sí" --> OK
+    CheckLoc -- "No (Otra carpeta o nombre)" --> Move
+
+    ModuleScopedMatch -- "Coincide en su módulo" --> CheckLoc
+    ModuleScopedMatch -- "No encontrado" --> Missing
+
+    DiskScan -. "Videos no reclamados en disco" .-> Orphans
+
+    style OK fill:#1b4332,stroke:#40916c,color:#fff
+    style Move fill:#744210,stroke:#d69e2e,color:#fff
+    style Missing fill:#742a2a,stroke:#e53e3e,color:#fff
+    style Orphans fill:#44337a,stroke:#805ad5,color:#fff

@@ -108,9 +108,15 @@ This method automatically extracts your **Bearer Token**, **Subdomain**, and **P
    
    > [!IMPORTANT]
    > **Browser Paste Protection Security Warning**:
-   > Modern browsers block pasting code into the Console by default to protect you from attacks. If you cannot paste:
-   > * **Chrome / Edge**: Type `allow pasting` in the console input, press **`Enter`**, and then try to paste again.
-   > * **Firefox**: Type `allow pasting` in the console input, press **`Enter`**, and then try to paste again.
+   > Modern browsers (Chrome, Edge, Firefox) block pasting scripts into the DevTools Console by default with a warning:
+   > *"Warning: Don’t paste code into the DevTools Console that you don’t understand... Type 'allow pasting' below and press Enter to allow pasting."*
+   >
+   > ![Allow Pasting in DevTools](docs/images/allow_pasting.png)
+   >
+   > To enable pasting:
+   > 1. Type `allow pasting` directly into the Console command prompt.
+   > 2. Press **`Enter`**.
+   > 3. Now paste the script normally and press **`Enter`**.
 
 4. **Run the Extraction Script**:
    Copy the contents of `Get_Token.js` (or copy the code block below), paste it into the Console, and press **`Enter`**:
@@ -185,7 +191,7 @@ If you prefer to find the token manually:
 1. Open your course in the browser.
 2. Press **`F12`** to open Developer Tools and select the **Network** tab.
 3. Refresh the page (`F5`) or click on any lesson.
-4. Filter by typing `api-club.hotmart.com` or `navigation` in the search bar.
+4. Filter by typing `hotmart.com` or `navigation` in the search bar.
 5. Click on any matching network request and select the **Headers** tab.
 6. Under **Request Headers**, locate the `authorization` header:
    `Authorization: Bearer eyJ...`
@@ -204,15 +210,48 @@ DOWNLOAD_DIR="/mnt/c/Users/user/code/hotmart"
 
 ---
 
-## How to Run
+## How to Run & Deploy on Localhost
 
-Execute the main script:
+### 1. Web Application (Recommended UI 🌐)
+
+You can launch both the FastAPI backend and React frontend with a single command:
+
 ```bash
-# Using uv (recommended):
-uv run python hotmark.py
+./start.sh
+```
 
-# Using standard python:
+Or run them individually in separate terminals:
+
+* **Backend** (FastAPI at `http://localhost:8000`):
+  ```bash
+  # From project root:
+  uv run python main.py
+  # Or:
+  cd backend && .venv/bin/python main.py
+  ```
+
+* **Frontend** (React + Vite at `http://localhost:5173`):
+  ```bash
+  cd frontend
+  npm run dev
+  ```
+
+Open **`http://localhost:5173`** in your browser.
+
+---
+
+### 2. CLI Mode (Terminal Only 💻)
+
+Execute the CLI script from the root or backend directory:
+
+```bash
+# From project root:
+uv run python hotmark.py
+# Or:
 python hotmark.py
+
+# Or directly from backend:
+cd backend && python hotmark.py
 ```
 
 ### Script Execution Flow:

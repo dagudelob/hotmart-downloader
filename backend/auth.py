@@ -183,7 +183,7 @@ def autenticacao(**kwargs):
     print("1. Log in to your Hotmart course in Chrome/Firefox.")
     print("2. Open Developer Tools by pressing F12 -> 'Console' tab.")
     print("3. Paste the contents of 'Get_Token.js' and press Enter (it will copy the token to your clipboard).")
-    print("   OR open F12 -> 'Network' tab, look for requests to 'api-club.hotmart.com', and copy the authorization header.")
+    print("   OR open F12 -> 'Network' tab, look for requests to 'hotmart.com' (e.g. gateway-ga or navigation), and copy the authorization header.")
     print("--------------------------------------------------------------------------------")
     
     while True:

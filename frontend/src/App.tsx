@@ -262,8 +262,9 @@ export default function App() {
   };
 
   const hasRequiredCredentials = Boolean(token.trim() && (subdomain || manualSubdomain.trim()));
-  const apiHost = window.location.hostname === 'localhost' ? 'http://localhost:8000' : '';
-  const wsHost = window.location.hostname === 'localhost' ? 'ws://localhost:8000' : '';
+  const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  const apiHost = isLocalHost ? `http://${window.location.hostname}:8000` : '';
+  const wsHost = isLocalHost ? `ws://${window.location.hostname}:8000` : '';
 
   // Get initial status
   useEffect(() => {

@@ -277,9 +277,10 @@ async def get_subdomains():
                 "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
                 "accept": "application/json",
             }
+            # Primary endpoint: modern consumption gateway
             try:
                 resp = requests.get(
-                    "https://api-club.hotmart.com/hot-club-api/rest/v3/membership",
+                    "https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/memberships",
                     headers=headers,
                     timeout=10
                 )
@@ -296,11 +297,11 @@ async def get_subdomains():
             except Exception:
                 pass
 
-            # Fallback endpoint
+            # Fallback endpoint: hot-club-api
             if not [r for r in result if r["source"] == "api"]:
                 try:
                     resp2 = requests.get(
-                        "https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/memberships",
+                        "https://api-club-hot-club-api.cb.hotmart.com/rest/v3/membership",
                         headers=headers,
                         timeout=10
                     )
@@ -388,7 +389,10 @@ async def api_login(req: LoginRequest):
         product_id = req.product_id.strip()
         detected_courses = []
         if domain_subdomain:
-            for ep in ["https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/memberships", "https://api-club.hotmart.com/hot-club-api/rest/v3/membership"]:
+            for ep in [
+                "https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/memberships",
+                "https://api-club-hot-club-api.cb.hotmart.com/rest/v3/membership"
+            ]:
                 try:
                     r_mem = auth_session.get(ep, timeout=10)
                     if r_mem.status_code == 200:

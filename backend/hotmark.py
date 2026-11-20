@@ -54,27 +54,39 @@ def fetch_course_navigation(authMart, dominio, nav_headers):
             except Exception:
                 pass
 
-    # First attempt: legacy API (no subdomain needed)
-    resp_nav = authMart.get(
-        'https://api-club.hotmart.com/hot-club-api/rest/v3/navigation',
-        headers=nav_headers
-    )
-    if resp_nav.status_code == 200 and 'modules' in resp_nav.json():
-        return resp_nav.json()
+    # First attempt: new consumption gateway with subdomain (current active architecture)
+    resp_nav = None
+    try:
+        resp_nav = authMart.get(
+            f'https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/navigation?subdomain={dominio}',
+            headers=nav_headers,
+            timeout=15
+        )
+        if resp_nav.status_code == 200 and 'modules' in resp_nav.json():
+            return resp_nav.json()
+    except Exception:
+        pass
 
-    # Second attempt: new gateway with subdomain
-    resp_nav = authMart.get(
-        f'https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/navigation?subdomain={dominio}',
-        headers=nav_headers
-    )
+    # Secondary attempt: new club API host
+    if not resp_nav or resp_nav.status_code != 200:
+        try:
+            resp_nav = authMart.get(
+                f'https://api-club-hot-club-api.cb.hotmart.com/rest/v3/navigation?subdomain={dominio}',
+                headers=nav_headers,
+                timeout=15
+            )
+            if resp_nav.status_code == 200 and 'modules' in resp_nav.json():
+                return resp_nav.json()
+        except Exception:
+            pass
 
     # Fallback: fetch productId dynamically if still getting 400 x-product-id error
-    if resp_nav.status_code == 400 and 'x-product-id' in resp_nav.text:
+    if resp_nav and resp_nav.status_code == 400 and 'x-product-id' in resp_nav.text:
         status_urls = [
             'https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/memberships',
-            'https://api-club.hotmart.com/hot-club-api/rest/v3/membership',
             f'https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/user/{dominio}/status',
-            f'https://api-club.hotmart.com/hot-club-api/rest/v3/membership?subdomain={dominio}',
+            f'https://api-club-hot-club-api.cb.hotmart.com/rest/v3/membership?subdomain={dominio}',
+            'https://api-club-hot-club-api.cb.hotmart.com/rest/v3/membership',
         ]
         for status_url in status_urls:
             try:
@@ -336,19 +348,22 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
             ticket_endpoints = [
                 f"https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/lessons/{aula[2]}/medias/{videoHash}/ticket",
                 f"https://api-player.hotmart.com/v1/media/{videoHash}/ticket",
-                f"https://api-club.hotmart.com/hot-club-api/rest/v3/media/{videoHash}/ticket"
+                f"https://api-club-hot-club-api.cb.hotmart.com/rest/v3/media/{videoHash}/ticket"
             ]
             for ep in ticket_endpoints:
-                print_color(f"[HTTP] Querying ticket endpoint: {ep[:70]}...")
-                t_resp = authMart.get(ep, headers=nav_headers)
-                if t_resp.status_code == 200:
-                    try:
-                        t_json = t_resp.json()
-                        hls_url = t_json.get('mediaSrcUrl') or t_json.get('url') or t_json.get('hlsUrl')
-                        if hls_url:
-                            break
-                    except Exception:
-                        pass
+                try:
+                    print_color(f"[HTTP] Querying ticket endpoint: {ep[:70]}...")
+                    t_resp = authMart.get(ep, headers=nav_headers, timeout=10)
+                    if t_resp.status_code == 200:
+                        try:
+                            t_json = t_resp.json()
+                            hls_url = t_json.get('mediaSrcUrl') or t_json.get('url') or t_json.get('hlsUrl')
+                            if hls_url:
+                                break
+                        except Exception:
+                            pass
+                except Exception:
+                    continue
 
         if not hls_url:
             print_color(f"[ERROR] Could not obtain HLS URL for {videoHash}. Please review debug.log inside the course folder.")
@@ -551,25 +566,34 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
     desct = ""
     try:
         resp_page = None
-        for attempt in range(2):
-            try:
-                resp_page = authMart.get(f'https://api-club.hotmart.com/hot-club-api/rest/v3/page/{aula[2]}', timeout=10)
-                break
-            except Exception:
-                if attempt == 1:
-                    raise
-
-        if resp_page and resp_page.status_code == 200:
-            lesson_json = resp_page.json()
-            desct = lesson_json.get('content', '')
-        else:
+        # Try consumption gateway first
+        try:
             resp_page = authMart.get(
                 f'https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v2/web/lessons/{aula[2]}',
                 headers=nav_headers,
                 timeout=10
             )
-            lesson_json = resp_page.json()
-            desct = lesson_json.get('content') or lesson_json.get('description') or ''
+            if resp_page.status_code == 200:
+                lesson_json = resp_page.json()
+                desct = lesson_json.get('content') or lesson_json.get('description') or ''
+        except Exception:
+            pass
+
+        # Secondary fallback: hot-club-api
+        if not desct:
+            for page_url in [
+                f'https://api-club-hot-club-api.cb.hotmart.com/rest/v3/page/{aula[2]}',
+                f'https://api-club-hot-club-api.cb.hotmart.com/rest/v4/page/{aula[2]}'
+            ]:
+                try:
+                    r_p = authMart.get(page_url, headers=nav_headers, timeout=10)
+                    if r_p.status_code == 200:
+                        lesson_json = r_p.json()
+                        desct = lesson_json.get('content') or lesson_json.get('description') or ''
+                        if desct:
+                            break
+                except Exception:
+                    continue
         
         # Save HTML description
         if desct:
@@ -652,13 +676,22 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
                     
                     loga(first_folder, "INFO", f"Downloading attachment: {anexo_nome} (intento {tentativa})")
                     
-                    response = authMart.get(
-                        f'https://api-club.hotmart.com/hot-club-api/rest/v3/attachment/{anexo_id}/download',
-                        timeout=30
-                    )
+                    response = None
+                    attachment_urls = [
+                        f'https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/attachment/{anexo_id}/download',
+                        f'https://api-club-hot-club-api.cb.hotmart.com/rest/v3/attachment/{anexo_id}/download'
+                    ]
+                    for att_url in attachment_urls:
+                        try:
+                            r_att = authMart.get(att_url, headers=nav_headers, timeout=20)
+                            if r_att.status_code == 200:
+                                response = r_att
+                                break
+                        except Exception:
+                            continue
                     
-                    if response.status_code != 200:
-                        raise Exception(f"HTTP Error {response.status_code}")
+                    if not response or response.status_code != 200:
+                        raise Exception(f"HTTP Error {response.status_code if response else 'failed'}")
                     
                     anexo_info = response.json()
                     if 'directDownloadUrl' in anexo_info:
@@ -876,7 +909,10 @@ def listacursos(authMart, params):
                     if resp_membership.status_code == 200:
                         i["nome"] = dominio
                     else:
-                        resp_legacy = authMart.get('https://api-club.hotmart.com/hot-club-api/rest/v3/membership?attach_token=false', timeout=10)
+                        resp_legacy = authMart.get(
+                            'https://api-club-hot-club-api.cb.hotmart.com/rest/v3/membership?attach_token=false',
+                            timeout=10
+                        )
                         if resp_legacy.status_code == 200:
                             i["nome"] = re.sub(r'[<>:"/\\|?*]', '', resp_legacy.json().get('name', dominio)).strip()
                         else:
