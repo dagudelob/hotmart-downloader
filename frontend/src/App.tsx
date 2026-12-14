@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Lock, ListVideo, FileSearch, Terminal } from 'lucide-react';
+import { Lock, ListVideo, FileSearch, Terminal, AlertTriangle, X } from 'lucide-react';
 import type { Module, SubdomainItem, DownloadProgress, SyncActionsReport } from './types';
 import { Navbar } from './components/Navbar';
 import { TokenScriptModal } from './components/TokenScriptModal';
@@ -21,6 +21,7 @@ export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [syncChecking, setSyncChecking] = useState(false);
   const [syncRenaming, setSyncRenaming] = useState(false);
   const [auditOutput, setAuditOutput] = useState<string | null>(null);
@@ -287,6 +288,14 @@ export default function App() {
 
       socket.onmessage = (event) => {
         const data = JSON.parse(event.data);
+
+        if (data.type === 'disk_full_error') {
+          setDownloadError(data.message || 'Sin espacio en disco. No se pudieron descargar los videos.');
+          return;
+        }
+
+        if (!data.lesson_id) return;
+
         setActiveDownloads(prev => ({
           ...prev,
           [data.lesson_id]: {
@@ -294,6 +303,10 @@ export default function App() {
             status: data.status
           }
         }));
+
+        if (typeof data.status === 'string' && (data.status.toLowerCase().includes('sin espacio') || data.status.toLowerCase().includes('no space'))) {
+          setDownloadError(data.status);
+        }
         
         // If completed, update modules downloaded state
         if (data.status === 'Completed') {
@@ -429,6 +442,7 @@ export default function App() {
 
   const triggerDownload = async (lessonIds: string[]) => {
     if (lessonIds.length === 0) return;
+    setDownloadError(null);
     
     // Add temporary status to local UI state
     setActiveDownloads(prev => {
@@ -445,7 +459,19 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lesson_ids: lessonIds })
       });
-      if (!res.ok) throw new Error('Failed to start download');
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        const msg = errData.error || 'Failed to start download';
+        setActiveDownloads(prev => {
+          const next = { ...prev };
+          lessonIds.forEach(id => {
+            next[id] = { percentage: 0, status: `Error: ${msg}` };
+          });
+          return next;
+        });
+        setDownloadError(msg);
+        throw new Error(msg);
+      }
     } catch (err: any) {
       alert(err.message);
     }
@@ -622,6 +648,23 @@ export default function App() {
 
         {/* Right Column: Navigation & Classes List */}
         <div className="flex-1 space-y-6">
+          {downloadError && (
+            <div className="flex items-start gap-3 p-4 bg-red-950/70 border border-red-500/40 rounded-xl text-red-200 shadow-lg">
+              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+              <div className="flex-1 text-sm">
+                <p className="font-semibold text-red-300">Error de descarga / Espacio en disco</p>
+                <p className="text-xs text-red-200/90 mt-1">{downloadError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDownloadError(null)}
+                className="text-red-400 hover:text-red-200 transition cursor-pointer"
+                aria-label="Cerrar alerta"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           {loading && (
             <div className="flex flex-col items-center justify-center py-20 bg-slate-900 border border-slate-800 rounded-xl">
               <div className="w-12 h-12 border-4 border-slate-800 border-t-brand-500 rounded-full animate-spin mb-4"></div>

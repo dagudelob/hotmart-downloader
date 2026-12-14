@@ -1,0 +1,8 @@
+.git
+.venv
+**/node_modules
+**/__pycache__
+downloads
+scratch
+docs
+*.log

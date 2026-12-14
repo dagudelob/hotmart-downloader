@@ -1,0 +1,25 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: hotmart-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - DOWNLOAD_DIR=/downloads
+    volumes:
+      - "${HOST_DOWNLOAD_DIR:-./downloads}:/downloads"
+      - ./.env:/app/.env
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: hotmart-frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+    restart: unless-stopped

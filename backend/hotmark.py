@@ -23,6 +23,8 @@ from bs4 import BeautifulSoup  # pip install beautifulsoup4
 import subprocess
 import glob
 import threading
+import errno
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 
 # Import modular helper functions
@@ -31,6 +33,41 @@ from logger import loga, debug, http_log, set_debug_log, print_color
 from cli import select_item_cli, input_number_cli
 from auth import autenticacao, update_env_download_dir
 from gdrive import extrair_google_drive_urls, baixar_google_drive
+
+
+class InsufficientDiskSpaceError(OSError):
+    """Raised when disk storage is full or below the required threshold for downloading videos."""
+
+
+def is_no_space_error(err) -> bool:
+    if isinstance(err, InsufficientDiskSpaceError):
+        return True
+    if isinstance(err, OSError) and getattr(err, "errno", None) == errno.ENOSPC:
+        return True
+    text = str(err).lower()
+    return "no space left on device" in text or "sin espacio" in text or "[errno 28]" in text
+
+
+def check_disk_space(path: str, min_free_mb: int = 200) -> float:
+    """
+    Checks available free disk space for `path`.
+    Returns free space in MB, or raises InsufficientDiskSpaceError if below `min_free_mb`.
+    """
+    target = os.path.abspath(path or ".")
+    probe = target
+    while not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    usage = shutil.disk_usage(probe)
+    free_mb = usage.free / (1024 * 1024)
+    if free_mb < min_free_mb:
+        raise InsufficientDiskSpaceError(
+            f"Sin espacio suficiente en disco en '{target}' ({free_mb:.1f} MB libres; se requieren al menos {min_free_mb} MB). "
+            f"Libera espacio o cambia la carpeta de descargas."
+        )
+    return free_mb
 
 
 def fetch_course_navigation(authMart, dominio, nav_headers):
@@ -424,6 +461,9 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
 
         temp_abs = os.path.abspath('temp')
         os.makedirs(temp_abs, exist_ok=True)
+        # Verify sufficient disk space on both destination and temp directories before downloading
+        check_disk_space(folder_path_class, min_free_mb=200)
+        check_disk_space(temp_abs, min_free_mb=200)
         with open(os.path.join(temp_abs, 'dump.m3u8'), 'w', encoding='utf-8') as dump:
             dump.write("\n".join(clean_lines))
 
@@ -457,6 +497,13 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
                         with open(local_seg_path, 'wb') as sfrag:
                             sfrag.write(frag.content)
                         break
+                except OSError as os_err:
+                    if is_no_space_error(os_err):
+                        raise InsufficientDiskSpaceError(
+                            f"Sin espacio en disco al descargar segmentos del video en '{temp_abs}'. Libera espacio o cambia la carpeta de descargas."
+                        ) from os_err
+                    if attempt < 2:
+                        time.sleep(1)
                 except Exception:
                     if attempt < 2:
                         time.sleep(1)
@@ -526,7 +573,7 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
         loga(first_folder, "INFO", "Executing FFMPEG")
         try:
             proc = subprocess.run(ffmpeg_cmd, cwd=temp_abs, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-            if os.path.exists(dest_abs) and os.path.getsize(dest_abs) > 0:
+            if proc.returncode == 0 and os.path.exists(dest_abs) and os.path.getsize(dest_abs) > 0:
                 size_mb = os.path.getsize(dest_abs) / (1024 * 1024)
                 print_color(f"[SUCCESS] Video downloaded and saved to: {dest_abs} ({size_mb:.2f} MB)")
                 loga(first_folder, "INFO", f"Video saved ({size_mb:.2f} MB)")
@@ -536,25 +583,46 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
                     except Exception:
                         pass
             else:
-                print_color(f"[ERROR] FFMPEG failed: {proc.stderr}")
-                loga(first_folder, "ERROR", f"FFMPEG failed: {proc.stderr}")
-                if progress_callback:
+                # Remove empty/corrupt output file if created
+                if os.path.exists(dest_abs) and os.path.getsize(dest_abs) == 0:
                     try:
-                        progress_callback(0, total_segmentos, 0, f"Error: FFMPEG assembly failed")
+                        os.remove(dest_abs)
                     except Exception:
                         pass
-        except Exception as e:
-            print_color(f"[ERROR] Subprocess error: {e}")
 
-        time.sleep(0.5)
-        for f in glob.glob(os.path.join(temp_abs, "*")):
-            if os.path.isfile(f):
-                try:
-                    os.remove(f)
-                except Exception:
-                    pass
+                stderr_text = (proc.stderr or "").strip()
+                print_color(f"[ERROR] FFMPEG failed: {stderr_text}")
+                loga(first_folder, "ERROR", f"FFMPEG failed: {stderr_text}")
 
-        loga(first_folder, "INFO", "Temporary folder cleared")
+                if is_no_space_error(stderr_text):
+                    err_msg = (
+                        f"Sin espacio en disco al guardar el video '{os.path.basename(dest_abs)}'. "
+                        f"Libera espacio o cambia la carpeta de descargas."
+                    )
+                    if progress_callback:
+                        try:
+                            progress_callback(0, total_segmentos, 0, f"Error: {err_msg}")
+                        except Exception:
+                            pass
+                    raise InsufficientDiskSpaceError(err_msg)
+
+                err_msg = f"FFMPEG falló al ensamblar '{os.path.basename(dest_abs)}'"
+                if progress_callback:
+                    try:
+                        progress_callback(0, total_segmentos, 0, f"Error: {err_msg}")
+                    except Exception:
+                        pass
+                raise RuntimeError(f"{err_msg}: {stderr_text[-300:]}")
+        finally:
+            time.sleep(0.5)
+            for f in glob.glob(os.path.join(temp_abs, "*")):
+                if os.path.isfile(f):
+                    try:
+                        os.remove(f)
+                    except Exception:
+                        pass
+
+            loga(first_folder, "INFO", "Temporary folder cleared")
 
 
 def download_class_assets(aula, modulo, folder_path_class, first_folder, authMart, nav_headers, dominio, progress_callback=None):
@@ -602,6 +670,11 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
                 dd.write(str(desct))
                 loga(first_folder, "INFO", f"Description saved successfully for class: {str(aula[0])}.{aula[1]}")
     except Exception as e_desc:
+        if is_no_space_error(e_desc):
+            raise InsufficientDiskSpaceError(
+                f"Sin espacio en disco al guardar la descripción de '{str(aula[0])}. {aula[1]}'. "
+                f"Libera espacio o cambia la carpeta de descargas."
+            ) from e_desc
         loga(first_folder, "WARNING", f"Could not fetch class description for {str(aula[0])}. {aula[1]}: {e_desc}")
 
 

@@ -16,7 +16,7 @@ import subprocess
 
 
 from fastapi.middleware.cors import CORSMiddleware
-from hotmark import download_class_assets
+from hotmark import download_class_assets, InsufficientDiskSpaceError, check_disk_space, is_no_space_error
 from utils import get_env_file_path, slugify, clean_slug_name, resolve_course_folder
 from sync_rename import run_rename
 from sync_checker import run_sync_audit
@@ -114,6 +114,29 @@ async def broadcast_progress(lesson_id: str, percentage: int, status: str):
         if dead in websocket_clients:
             websocket_clients.remove(dead)
 
+async def broadcast_alert(alert_type: str, message: str, lesson_id: str = ""):
+    payload = {
+        "type": alert_type,
+        "message": message,
+        "lesson_id": lesson_id
+    }
+    dead_clients = []
+    for client in websocket_clients:
+        try:
+            await client.send_json(payload)
+        except Exception:
+            dead_clients.append(client)
+    for dead in dead_clients:
+        if dead in websocket_clients:
+            websocket_clients.remove(dead)
+
+def notify_alert(alert_type: str, message: str, lesson_id: str = ""):
+    if main_loop and main_loop.is_running():
+        try:
+            asyncio.run_coroutine_threadsafe(broadcast_alert(alert_type, message, lesson_id), main_loop)
+        except Exception:
+            pass
+
 def notify_progress(lesson_id: str, percentage: int, status_msg: str):
     active_downloads[lesson_id] = {
         "percentage": percentage,
@@ -145,7 +168,17 @@ def run_download_sync(aula: list, modName: str, folder_path_class: str, first_fo
         )
         
         notify_progress(lesson_id, 100, "Completed")
+    except InsufficientDiskSpaceError as e:
+        err_text = str(e)
+        notify_progress(lesson_id, 0, f"Error: {err_text}")
+        notify_alert("disk_full_error", err_text, lesson_id)
+        raise
     except Exception as e:
+        if is_no_space_error(e):
+            err_text = f"Sin espacio en disco al descargar la clase: {str(e)}"
+            notify_progress(lesson_id, 0, f"Error: {err_text}")
+            notify_alert("disk_full_error", err_text, lesson_id)
+            raise InsufficientDiskSpaceError(err_text) from e
         notify_progress(lesson_id, 0, f"Error: {str(e)}")
 
 def start_downloads_background(lesson_ids: List[str]):
@@ -186,17 +219,23 @@ def start_downloads_background(lesson_ids: List[str]):
 
     # Run downloads sequentially in a background thread to prevent blocking FastAPI
     def worker():
-        for aula, modName, folder_path_class, first_folder, lesson_id in lessons_to_download:
-            run_download_sync(
-                aula=aula,
-                modName=modName,
-                folder_path_class=folder_path_class,
-                first_folder=first_folder,
-                authMart=auth_session,
-                nav_headers=nav_headers_global,
-                dominio=domain_subdomain,
-                lesson_id=lesson_id
-            )
+        for idx, (aula, modName, folder_path_class, first_folder, lesson_id) in enumerate(lessons_to_download):
+            try:
+                run_download_sync(
+                    aula=aula,
+                    modName=modName,
+                    folder_path_class=folder_path_class,
+                    first_folder=first_folder,
+                    authMart=auth_session,
+                    nav_headers=nav_headers_global,
+                    dominio=domain_subdomain,
+                    lesson_id=lesson_id
+                )
+            except InsufficientDiskSpaceError:
+                # Stop remaining queued downloads immediately and notify user
+                for _, _, _, _, rem_id in lessons_to_download[idx + 1:]:
+                    notify_progress(rem_id, 0, "Error: Descarga detenida — sin espacio en disco")
+                break
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -752,7 +791,18 @@ async def get_logs():
 async def api_download(req: DownloadRequest, background_tasks: BackgroundTasks):
     if not auth_session or not course_structure:
         return JSONResponse(status_code=400, content={"error": "Not authenticated"})
-    
+
+    # Pre-flight disk space check before queuing downloads
+    download_dir = os.getenv('DOWNLOAD_DIR', '').strip() or '.'
+    try:
+        check_disk_space(download_dir, min_free_mb=200)
+        check_disk_space('temp', min_free_mb=200)
+    except InsufficientDiskSpaceError as e:
+        return JSONResponse(
+            status_code=507,
+            content={"error": str(e), "code": "NO_SPACE_LEFT"}
+        )
+
     # Initialize download records
     for lesson_id in req.lesson_ids:
         active_downloads[lesson_id] = {"percentage": 0, "status": "Queued"}
