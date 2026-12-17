@@ -117,13 +117,15 @@ def run_rename(custom_moves=None):
         try:
             # If moving an entire folder
             if os.path.exists(curr_dir_full) and os.path.isdir(curr_dir_full):
-                for item in os.listdir(curr_dir_full):
+                dir_entries = os.listdir(curr_dir_full)
+                mp4_count = sum(1 for item in dir_entries if item.endswith(".mp4"))
+                for item in dir_entries:
                     src_item = os.path.join(curr_dir_full, item)
                     
-                    # Keep split-lesson parts distinct. Only the single-video file
-                    # takes the canonical lesson filename.
+                    # One video takes the lesson filename. Several videos keep
+                    # their own {order}.{slug}.mp4 names.
                     if item.endswith(".mp4"):
-                        if ".parte-" in item:
+                        if mp4_count > 1:
                             target_file_name = item
                         else:
                             target_file_name = expected_filename if expected_filename else item
@@ -147,10 +149,7 @@ def run_rename(custom_moves=None):
                 directories_to_clean.add(parent_old_mod)
             elif os.path.exists(curr_full):
                 current_name = os.path.basename(curr_full)
-                if ".parte-" in current_name:
-                    target_file_name = current_name
-                else:
-                    target_file_name = expected_filename if expected_filename else current_name
+                target_file_name = expected_filename if expected_filename else current_name
                 dst_file_full = os.path.join(exp_dir_full, target_file_name)
                 shutil.move(curr_full, dst_file_full)
                 directories_to_clean.add(os.path.dirname(curr_full))

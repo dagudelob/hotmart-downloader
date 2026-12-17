@@ -204,10 +204,19 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
     Downloads native HLS videos or external streams (Vimeo, YouTube) for a given class.
 
     Lessons that contain more than one video are saved as separate files
-    (`{order}.{lesson}.parte-N.mp4`). Each part is skipped only when that
-    exact file is already present, so a later part cannot replace an earlier one.
+    using the same `{order}.{slug}.mp4` pattern as the rest of the course.
+    Each part is skipped only when that exact file is already present.
     """
     outer_progress = progress_callback
+    allocated_names = set()
+
+    def allocate_video_filename(media_name, index, total):
+        filename = lesson_video_filename(aula[0], aula[1], index, total, media_name)
+        if filename in allocated_names:
+            stem = filename[:-4] if filename.lower().endswith(".mp4") else filename
+            filename = f"{stem}-{index}.mp4"
+        allocated_names.add(filename)
+        return filename
 
     # Case A: External video provider (Vimeo / YouTube)
     if not aula[3]['videos']:
@@ -256,7 +265,7 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
 
             total_videos = len(external_links)
             for idx_vid, linkV in enumerate(external_links, start=1):
-                video_filename = lesson_video_filename(aula[0], aula[1], idx_vid, total_videos)
+                video_filename = allocate_video_filename("", idx_vid, total_videos)
                 folder_path_class_video = os.path.join(folder_path_class, video_filename)
                 if _video_file_ready(folder_path_class_video):
                     print_color(f"[INFO] Video downloaded already: {video_filename}, skipping...")
@@ -288,7 +297,8 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
     videos = _dedupe_lesson_videos(aula[3]['videos'])
     total_videos = len(videos)
     if total_videos > 1:
-        legacy_name = lesson_video_filename(aula[0], aula[1], 1, 1)
+        legacy_name = allocate_video_filename("", 1, 1)
+        allocated_names.clear()
         legacy_path = os.path.join(folder_path_class, legacy_name)
         if _video_file_ready(legacy_path):
             warn = (
@@ -303,7 +313,7 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
         videoHash = video_item[1]
         mediaUrl = video_item[2] if len(video_item) > 2 else ""
         media_name = video_item[0] if video_item else ""
-        video_filename = lesson_video_filename(aula[0], aula[1], idx_vid, total_videos, media_name)
+        video_filename = allocate_video_filename(media_name, idx_vid, total_videos)
         folder_path_class_video = os.path.join(folder_path_class, video_filename)
 
         def progress_callback(step, total, percentage, status_msg="Downloading...", _idx=idx_vid, _total=total_videos):
