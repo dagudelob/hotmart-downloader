@@ -696,13 +696,155 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
             loga(first_folder, "INFO", "Temporary folder cleared")
 
 
+def fetch_page_complementary_content(authMart, nav_headers, page_hash):
+    """Lesson files are listed on the materials tab, not in the lesson JSON."""
+    urls = [
+        f'https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/pages/{page_hash}/complementary-content',
+        f'https://hotmart.com/api/club/consumption/v1/pages/{page_hash}/complementary-content',
+    ]
+    for url in urls:
+        try:
+            resp = authMart.get(url, headers=nav_headers, timeout=20)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            continue
+    return {}
+
+
+def _attachment_api_headers(nav_headers):
+    """
+    api-club-hot-club-api returns 403 Forbidden access when the club header is
+    present. The session sends that header for the consumption API, so this
+    one request has to drop it.
+    """
+    headers = dict(nav_headers or {})
+    headers['club'] = None
+    return headers
+
+
+def _safe_attachment_name(raw_name, file_order, used_names):
+    cleaned = os.path.basename((raw_name or '').replace('\\', '/')).strip()
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '', cleaned).strip().rstrip('.')
+    if not cleaned or cleaned in {'.', '..'}:
+        cleaned = f"attachment-{file_order or 1}"
+    if cleaned not in used_names:
+        used_names.add(cleaned)
+        return cleaned
+    stem, ext = os.path.splitext(cleaned)
+    suffix = file_order or 1
+    candidate = f"{stem}-{suffix}{ext}"
+    extra = 2
+    while candidate in used_names:
+        candidate = f"{stem}-{suffix}-{extra}{ext}"
+        extra += 1
+    used_names.add(candidate)
+    return candidate
+
+
+def _stream_response_to_file(response, dest_path):
+    tmp_path = dest_path + ".part"
+    try:
+        with open(tmp_path, 'wb') as handle:
+            for chunk in response.iter_content(chunk_size=256 * 1024):
+                if chunk:
+                    handle.write(chunk)
+        os.replace(tmp_path, dest_path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def _save_attachment_payload(info, dest_path):
+    if isinstance(info, dict) and 'directDownloadUrl' in info:
+        with requests.get(info['directDownloadUrl'], stream=True, timeout=300) as payload:
+            if payload.status_code != 200:
+                raise Exception(f"HTTP Error {payload.status_code}")
+            _stream_response_to_file(payload, dest_path)
+        return
+    if isinstance(info, dict) and 'lambdaUrl' in info:
+        lambda_response = requests.get(
+            info['lambdaUrl'],
+            headers={'token': info.get('token', '')},
+            timeout=60,
+        )
+        if lambda_response.status_code != 200:
+            raise Exception(f"HTTP Error {lambda_response.status_code}")
+        file_url = (lambda_response.text or '').strip().strip('"')
+        if not file_url.startswith('http'):
+            raise Exception("Missing download URL in API response")
+        with requests.get(file_url, stream=True, timeout=300) as payload:
+            if payload.status_code != 200:
+                raise Exception(f"HTTP Error {payload.status_code}")
+            _stream_response_to_file(payload, dest_path)
+        return
+    raise Exception("Missing download URL in API response")
+
+
+def _remember_attachments(aula, lesson_json, complementary):
+    raw = []
+    for source in (lesson_json, complementary):
+        if isinstance(source, dict):
+            raw.extend(source.get('attachments') or [])
+    existing_ids = {item[0] for item in aula[4]['anexos'] if item and item[0]}
+    used_names = {item[1] for item in aula[4]['anexos'] if len(item) > 1 and item[1]}
+    for anexo in raw:
+        if not isinstance(anexo, dict):
+            continue
+        anexo_id = anexo.get('fileMembershipId') or anexo.get('id')
+        if not anexo_id or anexo_id in existing_ids:
+            continue
+        existing_ids.add(anexo_id)
+        name = _safe_attachment_name(
+            anexo.get('fileName') or anexo.get('name'),
+            anexo.get('fileOrder'),
+            used_names,
+        )
+        aula[4]['anexos'].append([anexo_id, name, anexo.get('fileSize')])
+
+
+def _remember_readings(aula, lesson_json, complementary):
+    aula[5].setdefault('links', [])
+    raw = []
+    for source in (lesson_json, complementary):
+        if not isinstance(source, dict):
+            continue
+        raw.extend(source.get('complementaryReadings') or [])
+        raw.extend(source.get('links') or [])
+    seen = {item[1] for item in aula[5]['links'] if len(item) > 1 and item[1]}
+    for link in raw:
+        if not isinstance(link, dict):
+            continue
+        url = link.get('articleUrl') or link.get('url')
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        name = re.sub(r'[<>:"/\\|?*]', '', link.get('articleName') or link.get('name') or 'link').strip()
+        aula[5]['links'].append([name or 'link', url])
+
+
+def _attachment_size(item):
+    if len(item) < 3 or item[2] in (None, ''):
+        return None
+    try:
+        return int(item[2])
+    except (TypeError, ValueError):
+        return None
+
+
 def download_class_assets(aula, modulo, folder_path_class, first_folder, authMart, nav_headers, dominio, progress_callback=None):
     """
-    Downloads description, video attachments, embedded files, and links for a class.
+    Downloads description, video, lesson files, embedded files, and links for a class.
     """
     # 1. Fetch class details (HTML content description, attachments, readings)
     lesson_json = {}
     desct = ""
+    complementary = {}
     try:
         resp_page = None
         # Try consumption gateway first
@@ -748,6 +890,7 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
             ) from e_desc
         loga(first_folder, "WARNING", f"Could not fetch class description for {str(aula[0])}. {aula[1]}: {e_desc}")
 
+    complementary = fetch_page_complementary_content(authMart, nav_headers, aula[2])
 
     # 2. Process Video downloads
     if not aula[3]['videos']:
@@ -771,13 +914,7 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
     download_class_video(aula, modulo, folder_path_class, first_folder, authMart, nav_headers, dominio, progress_callback=progress_callback)
 
     # 3. Native attachments downloads
-    if not aula[4]['anexos'] and lesson_json:
-        attachments = lesson_json.get('attachments', [])
-        for anexo in attachments:
-            aula[4]['anexos'].append([
-                anexo.get('fileMembershipId') or anexo.get('id'), 
-                re.sub(r'[<>:"/\\|?*]', '', anexo.get('fileName') or anexo.get('name') or 'anexo').strip()
-            ])
+    _remember_attachments(aula, lesson_json, complementary)
 
     if aula[4]['anexos']:
         print_color(f"\n[INFO] {len(aula[4]['anexos'])} attachment(s) found for class: {aula[1]}")
@@ -789,25 +926,26 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
         anexos_baixados = 0
         anexos_pulados = 0
         anexos_falhos = 0
+        attachment_headers = _attachment_api_headers(nav_headers)
         
         for idx, i in enumerate(aula[4]['anexos'], 1):
             anexo_id = i[0]
             anexo_nome = i[1]
+            expected_size = _attachment_size(i)
             folder_path_class_attach_file = f"{folder_path_class_attach}/{anexo_nome}"
             
             print(f"  [{idx}/{len(aula[4]['anexos'])}] {anexo_nome}")
             
             if os.path.isfile(folder_path_class_attach_file):
                 file_size = os.path.getsize(folder_path_class_attach_file)
-                if file_size > 0:
+                size_matches = expected_size is None or file_size == expected_size
+                if file_size > 0 and size_matches:
                     print_color(f"      [OK] Already exists ({file_size} bytes) - skipping")
                     loga(first_folder, "INFO", f"Attachment already exists: {anexo_nome} ({file_size} bytes)")
                     anexos_pulados += 1
                     continue
-                else:
-                    print_color("      [WARNING] File exists but is empty - re-downloading")
-                    loga(first_folder, "WARN", f"Empty attachment detected, re-downloading: {anexo_nome}")
-                    os.remove(folder_path_class_attach_file)
+                print_color("      [WARNING] File exists but is incomplete - re-downloading")
+                loga(first_folder, "WARN", f"Incomplete attachment detected, re-downloading: {anexo_nome}")
             
             max_tentativas = 3
             sucesso = False
@@ -822,12 +960,12 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
                     
                     response = None
                     attachment_urls = [
+                        f'https://api-club-hot-club-api.cb.hotmart.com/rest/v3/attachment/{anexo_id}/download',
                         f'https://api-club-course-consumption-gateway-ga.cb.hotmart.com/v1/attachment/{anexo_id}/download',
-                        f'https://api-club-hot-club-api.cb.hotmart.com/rest/v3/attachment/{anexo_id}/download'
                     ]
                     for att_url in attachment_urls:
                         try:
-                            r_att = authMart.get(att_url, headers=nav_headers, timeout=20)
+                            r_att = authMart.get(att_url, headers=attachment_headers, timeout=30)
                             if r_att.status_code == 200:
                                 response = r_att
                                 break
@@ -835,42 +973,48 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
                             continue
                     
                     if not response or response.status_code != 200:
-                        raise Exception(f"HTTP Error {response.status_code if response else 'failed'}")
-                    
-                    anexo_info = response.json()
-                    if 'directDownloadUrl' in anexo_info:
-                        anexo = requests.get(anexo_info['directDownloadUrl'], timeout=60)
-                    elif 'lambdaUrl' in anexo_info:
-                        vrum = requests.session()
-                        vrum.headers.update(authMart.headers)
-                        vrum.headers['token'] = anexo_info.get('token', '')
-                        lambda_response = vrum.get(anexo_info['lambdaUrl'], timeout=30)
-                        anexo = requests.get(lambda_response.text, timeout=60)
+                        status = response.status_code if response is not None else 'failed'
+                        raise Exception(f"HTTP Error {status}")
+
+                    content_type = (response.headers.get('content-type') or '').lower()
+                    if 'json' in content_type or 'text/' in content_type or not content_type:
+                        _save_attachment_payload(response.json(), folder_path_class_attach_file)
                     else:
-                        raise Exception("Missing download URL in API response")
-                    
-                    if not anexo.content:
-                        raise Exception("Empty content received")
-                    
-                    with open(folder_path_class_attach_file, 'wb') as ann:
-                        ann.write(anexo.content)
+                        _stream_response_to_file(response, folder_path_class_attach_file)
                     
                     file_size = os.path.getsize(folder_path_class_attach_file)
+                    if file_size <= 0 or (expected_size is not None and file_size != expected_size):
+                        raise Exception(f"Incomplete attachment ({file_size} bytes)")
                     print_color(f"      [OK] Downloaded successfully ({file_size} bytes)")
                     loga(first_folder, "INFO", f"Attachment downloaded: {anexo_nome} ({file_size} bytes)")
                     anexos_baixados += 1
                     sucesso = True
                     break
                 except Exception as e:
+                    if is_no_space_error(e):
+                        raise InsufficientDiskSpaceError(
+                            f"Sin espacio en disco al guardar el adjunto '{anexo_nome}' de '{str(aula[0])}. {aula[1]}'. "
+                            f"Libera espacio o cambia la carpeta de descargas."
+                        ) from e
                     erro_msg = str(e)
+                    for secret_marker in ("http://", "https://", "directDownloadUrl", "lambdaUrl"):
+                        if secret_marker in erro_msg:
+                            erro_msg = "attachment download failed"
+                            break
                     loga(first_folder, "ERROR", f"Error downloading attachment {anexo_nome}: {erro_msg}")
+                    part_path = folder_path_class_attach_file + ".part"
+                    if os.path.exists(part_path):
+                        try:
+                            os.remove(part_path)
+                        except OSError:
+                            pass
                     if tentativa == max_tentativas:
                         print_color(f"      [ERROR] FAILED after {max_tentativas} attempts: {erro_msg}")
                         anexos_falhos += 1
                         if os.path.exists(folder_path_class_attach_file):
                             try:
                                 os.remove(folder_path_class_attach_file)
-                            except:
+                            except OSError:
                                 pass
             if sucesso:
                 time.sleep(0.5)
@@ -940,21 +1084,26 @@ def download_class_assets(aula, modulo, folder_path_class, first_folder, authMar
             loga(first_folder, "ERROR", f"Error processing Google Drive content: {e_gd}")
 
     # 5. Save external/complementary links in links.txt
-    if not aula[5]['links'] and 'lesson_json' in locals():
-        links = lesson_json.get('complementaryReadings') or lesson_json.get('links') or []
-        for link in links:
-            aula[5]['links'].append([
-                re.sub(r'[<>:"/\\|?*]', '', link.get('articleName') or link.get('name') or 'link').strip(), 
-                link.get('articleUrl') or link.get('url')
-            ])
+    _remember_readings(aula, lesson_json, complementary)
 
     if aula[5]['links']:
         folder_path_class_attach = f"{folder_path_class}/Materials"
+        if not os.path.exists(folder_path_class_attach):
+            os.makedirs(folder_path_class_attach)
         print(f"Saving links found for class in\n\t {folder_path_class_attach}")
         loga(first_folder, "INFO", f"Links detected for class {str(aula[0])} {aula[1]}")
-        with open(f"{folder_path_class_attach}/links.txt", "a", encoding="utf-8") as linkz:
+        links_path = f"{folder_path_class_attach}/links.txt"
+        already = ""
+        if os.path.isfile(links_path):
+            with open(links_path, encoding="utf-8") as existing:
+                already = existing.read()
+        with open(links_path, "a", encoding="utf-8") as linkz:
             for i in aula[5]['links']:
-                linkz.write(f"{i[0]}: {i[1]}\n")
+                line = f"{i[0]}: {i[1]}\n"
+                if line in already:
+                    continue
+                linkz.write(line)
+                already += line
         loga(first_folder, "INFO", "Links saved successfully")
 
 
