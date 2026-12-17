@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from utils import (
     slugify, clean_slug_name, get_env_file_path, resolve_course_folder,
-    calculate_regex_similarity
+    calculate_regex_similarity, list_multipart_videos
 )
 from hotmark import fetch_course_navigation
 
@@ -348,6 +348,25 @@ def run_sync_audit(
                 expected_filename = f"{slugify(str(lesson_order))}.{slugify(lesson_name)}.mp4"
                 expected_dir = os.path.join(first_folder, mod_slug, class_slug)
                 expected_file_path = os.path.join(expected_dir, expected_filename)
+
+                # Parts of a split lesson already live in the lesson folder.
+                # Keep each file. Do not schedule a rename onto the single-video name.
+                part_paths = list_multipart_videos(expected_dir, expected_filename)
+                for part_path in part_paths:
+                    used_disk_paths.add(part_path)
+                if part_paths and not (os.path.exists(expected_file_path) and os.path.getsize(expected_file_path) > 0):
+                    snapshot[lesson_id] = {
+                        "lesson_name": lesson_name,
+                        "file_size": os.path.getsize(part_paths[0]),
+                        "relative_path": os.path.relpath(part_paths[0], first_folder),
+                        "part_paths": [os.path.relpath(p, first_folder) for p in part_paths]
+                    }
+                    actions["ok"].append({
+                        "lesson_id": lesson_id,
+                        "name": lesson_name,
+                        "path": os.path.relpath(part_paths[0], first_folder)
+                    })
+                    continue
                 
                 # -------------------------------------------------------------
                 # 1. DIRECT LOCATION CHECK: Already in exact expected Web path?

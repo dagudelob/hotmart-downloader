@@ -15,6 +15,62 @@ def slugify(value, allow_unicode=False):
     value = re.sub(r'[^\w\s-]', '', value.lower())
     return re.sub(r'[-\s]+', '-', value).strip('-_')
 
+_GENERIC_MEDIA_SLUGS = {"video", "aula", "clase", "lesson", "media"}
+
+
+def lesson_video_filename(order, lesson_name, index=1, total=1, media_name=""):
+    """
+    Filename for one video that belongs to a lesson.
+
+    A lesson with a single video keeps `{order}.{lesson}.mp4`.
+    A lesson split into several videos gets one file per part,
+    `{order}.{lesson}.parte-{n}.mp4`, so later parts cannot overwrite earlier ones.
+    """
+    order_slug = slugify(order)
+    lesson_slug = slugify(lesson_name)
+    base = f"{order_slug}.{lesson_slug}" if order_slug and lesson_slug else (order_slug or lesson_slug or "video")
+    if total <= 1:
+        return f"{base}.mp4"
+
+    part_label = f"parte-{int(index)}"
+    name_slug = slugify(media_name or "")
+    if name_slug in _GENERIC_MEDIA_SLUGS or name_slug == lesson_slug or name_slug == part_label or name_slug == f"part-{int(index)}":
+        name_slug = ""
+    elif name_slug.startswith(part_label + "-"):
+        name_slug = name_slug[len(part_label) + 1:]
+    elif name_slug.startswith(f"part-{int(index)}-"):
+        name_slug = name_slug[len(f"part-{int(index)}-"):]
+
+    if name_slug:
+        return f"{base}.{part_label}.{name_slug}.mp4"
+    return f"{base}.{part_label}.mp4"
+
+
+def is_multipart_video_filename(filename: str) -> bool:
+    """True for a per-part video saved by lesson_video_filename when total > 1."""
+    name = os.path.basename(str(filename))
+    return name.endswith(".mp4") and ".parte-" in name
+
+
+def list_multipart_videos(directory, lesson_filename):
+    """Non-empty part files already stored for this lesson, in name order."""
+    stem = os.path.splitext(os.path.basename(str(lesson_filename)))[0]
+    prefix = f"{stem}.parte-"
+    if not directory or not os.path.isdir(directory):
+        return []
+    found = []
+    for name in os.listdir(directory):
+        if not (name.startswith(prefix) and name.endswith(".mp4")):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if os.path.getsize(path) > 0:
+                found.append(path)
+        except OSError:
+            continue
+    return sorted(found)
+
+
 def get_env_file_path() -> str:
     """
     Determines absolute path to project .env file reliably,

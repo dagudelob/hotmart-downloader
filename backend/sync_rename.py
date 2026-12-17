@@ -120,9 +120,13 @@ def run_rename(custom_moves=None):
                 for item in os.listdir(curr_dir_full):
                     src_item = os.path.join(curr_dir_full, item)
                     
-                    # If this is the video file and its target filename is defined
+                    # Keep split-lesson parts distinct. Only the single-video file
+                    # takes the canonical lesson filename.
                     if item.endswith(".mp4"):
-                        target_file_name = expected_filename if expected_filename else item
+                        if ".parte-" in item:
+                            target_file_name = item
+                        else:
+                            target_file_name = expected_filename if expected_filename else item
                         dst_item = os.path.join(exp_dir_full, target_file_name)
                     elif item == "Materials" and os.path.isdir(src_item):
                         dst_item = os.path.join(exp_dir_full, "Materials")
@@ -142,7 +146,11 @@ def run_rename(custom_moves=None):
                 parent_old_mod = os.path.dirname(curr_dir_full)
                 directories_to_clean.add(parent_old_mod)
             elif os.path.exists(curr_full):
-                target_file_name = expected_filename if expected_filename else os.path.basename(curr_full)
+                current_name = os.path.basename(curr_full)
+                if ".parte-" in current_name:
+                    target_file_name = current_name
+                else:
+                    target_file_name = expected_filename if expected_filename else current_name
                 dst_file_full = os.path.join(exp_dir_full, target_file_name)
                 shutil.move(curr_full, dst_file_full)
                 directories_to_clean.add(os.path.dirname(curr_full))

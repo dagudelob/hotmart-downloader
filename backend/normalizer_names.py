@@ -1,6 +1,6 @@
 import os
 import glob
-from utils import slugify
+from utils import slugify, is_multipart_video_filename
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -44,10 +44,12 @@ def rename_to_descriptive_format(course_subdomain=None):
             descriptive_path = os.path.join(cl_path, descriptive_name)
             
             if os.path.exists(descriptive_path) and os.path.getsize(descriptive_path) > 0:
-                # Ya tiene el nombre descriptivo correcto, buscar otros duplicados antiguos y eliminarlos
+                # Ya tiene el nombre descriptivo correcto, buscar otros duplicados antiguos y eliminarlos.
+                # Los videos partidos (.parte-N) son archivos distintos, no duplicados.
                 for f in glob.glob(os.path.join(cl_path, "*.mp4")):
-                    if os.path.basename(f) != descriptive_name:
-                        print(f"[LIMPIEZA] Eliminando duplicado antiguo: {os.path.basename(f)}")
+                    filename = os.path.basename(f)
+                    if filename != descriptive_name and not is_multipart_video_filename(filename):
+                        print(f"[LIMPIEZA] Eliminando duplicado antiguo: {filename}")
                         try:
                             os.remove(f)
                         except Exception as e:
@@ -58,6 +60,8 @@ def rename_to_descriptive_format(course_subdomain=None):
             mp4_files = glob.glob(os.path.join(cl_path, "*.mp4"))
             for f in mp4_files:
                 filename = os.path.basename(f)
+                if is_multipart_video_filename(filename):
+                    continue
                 if filename != descriptive_name:
                     print(f"[RENOMBRAR] {filename} -> {descriptive_name}")
                     try:

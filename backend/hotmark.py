@@ -28,7 +28,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 
 # Import modular helper functions
-from utils import slugify
+from utils import slugify, lesson_video_filename
 from logger import loga, debug, http_log, set_debug_log, print_color
 from cli import select_item_cli, input_number_cli
 from auth import autenticacao, update_env_download_dir
@@ -168,23 +168,46 @@ def fetch_course_navigation(authMart, dominio, nav_headers):
         raise RuntimeError(f"Hotmart API returned {resp_nav.status_code}: {resp_nav.text[:200]}")
 
 
+def _dedupe_lesson_videos(videos):
+    """Drop repeated media entries so the same video is not saved twice."""
+    seen = set()
+    unique = []
+    for item in videos or []:
+        if not item or len(item) < 2:
+            continue
+        key = str(item[1] or (item[2] if len(item) > 2 else "") or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
+def _video_file_ready(path):
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def _part_progress(outer_progress, index, total, step, total_steps, percentage, status_msg):
+    if not outer_progress:
+        return
+    if total > 1:
+        percentage = int(((index - 1) * 100 + percentage) / total)
+        status_msg = f"Part {index}/{total}: {status_msg}"
+    try:
+        outer_progress(step, total_steps, percentage, status_msg)
+    except Exception:
+        pass
+
+
 def download_class_video(aula, modulo, folder_path_class, first_folder, authMart, nav_headers, dominio, progress_callback=None):
     """
     Downloads native HLS videos or external streams (Vimeo, YouTube) for a given class.
-    """
-    # Use a descriptive filename containing the class order and class name
-    video_filename = f"{slugify(str(aula[0]))}.{slugify(aula[1])}.mp4"
-    folder_path_class_video = f'{folder_path_class}/{video_filename}'
 
-    if os.path.isfile(folder_path_class_video) and os.path.getsize(folder_path_class_video) > 0:
-        print_color(f"[INFO] Video downloaded already: {video_filename}, skipping...")
-        loga(first_folder, "INFO", f"Video downloaded already: {video_filename}, skipped")
-        if progress_callback:
-            try:
-                progress_callback(100, 100, 100, "video downloaded already")
-            except Exception:
-                pass
-        return
+    Lessons that contain more than one video are saved as separate files
+    (`{order}.{lesson}.parte-N.mp4`). Each part is skipped only when that
+    exact file is already present, so a later part cannot replace an earlier one.
+    """
+    outer_progress = progress_callback
 
     # Case A: External video provider (Vimeo / YouTube)
     if not aula[3]['videos']:
@@ -196,7 +219,8 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
         try:
             pjson = BeautifulSoup(desct, features="html.parser")
             viframe = pjson.find_all("iframe")
-            for x, i in enumerate(viframe, start=1):
+            external_links = []
+            for i in viframe:
                 raw_src = i.get("src", "")
                 src = str(raw_src) if raw_src else ""
                 if not src:
@@ -227,7 +251,17 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
                 else:
                     continue
 
-                if not linkV:
+                if linkV and linkV not in external_links:
+                    external_links.append(linkV)
+
+            total_videos = len(external_links)
+            for idx_vid, linkV in enumerate(external_links, start=1):
+                video_filename = lesson_video_filename(aula[0], aula[1], idx_vid, total_videos)
+                folder_path_class_video = os.path.join(folder_path_class, video_filename)
+                if _video_file_ready(folder_path_class_video):
+                    print_color(f"[INFO] Video downloaded already: {video_filename}, skipping...")
+                    loga(first_folder, "INFO", f"Video downloaded already: {video_filename}, skipped")
+                    _part_progress(outer_progress, idx_vid, total_videos, 100, 100, 100, "video downloaded already")
                     continue
 
                 print_color(f"[DOWNLOAD] Downloading external class: {video_filename}")
@@ -239,29 +273,51 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
                     linkV
                 ]
                 subprocess.run(yt_cmd, capture_output=True)
-                loga(first_folder, "INFO", "External video downloaded successfully.")
-                if progress_callback:
-                    try:
-                        progress_callback(100, 100, 100, "Successfully downloaded")
-                    except Exception:
-                        pass
-                break
+                loga(first_folder, "INFO", f"External video saved: {video_filename}")
+                _part_progress(outer_progress, idx_vid, total_videos, 100, 100, 100, "Successfully downloaded")
         except Exception as e_ext:
             loga(first_folder, "WARN", f"Failed parsing external videos: {e_ext}")
-            if progress_callback:
+            if outer_progress:
                 try:
-                    progress_callback(0, 100, 0, f"Error: {str(e_ext)}")
+                    outer_progress(0, 100, 0, f"Error: {str(e_ext)}")
                 except Exception:
                     pass
         return
 
     # Case B: Native Hotmart HLS player
-    for idx_vid, video_item in enumerate(aula[3]['videos'], start=1):
-        videoHash = video_item[1]
-        mediaUrl = video_item[2]
+    videos = _dedupe_lesson_videos(aula[3]['videos'])
+    total_videos = len(videos)
+    if total_videos > 1:
+        legacy_name = lesson_video_filename(aula[0], aula[1], 1, 1)
+        legacy_path = os.path.join(folder_path_class, legacy_name)
+        if _video_file_ready(legacy_path):
+            warn = (
+                f"Lesson '{aula[1]}' has {total_videos} videos. "
+                f"'{legacy_name}' was saved by the single-file downloader and may contain only one part. "
+                f"Leaving it in place. Each part is saved as its own file."
+            )
+            print_color(f"[WARN] {warn}")
+            loga(first_folder, "WARN", warn)
 
-        print_color(f"[DOWNLOAD] Attempting to download Hotmart class: {video_filename}")
-        loga(first_folder, "INFO", f"Attempting to download class {str(aula[0])} ({aula[1]})")
+    for idx_vid, video_item in enumerate(videos, start=1):
+        videoHash = video_item[1]
+        mediaUrl = video_item[2] if len(video_item) > 2 else ""
+        media_name = video_item[0] if video_item else ""
+        video_filename = lesson_video_filename(aula[0], aula[1], idx_vid, total_videos, media_name)
+        folder_path_class_video = os.path.join(folder_path_class, video_filename)
+
+        def progress_callback(step, total, percentage, status_msg="Downloading...", _idx=idx_vid, _total=total_videos):
+            _part_progress(outer_progress, _idx, _total, step, total, percentage, status_msg)
+
+        if _video_file_ready(folder_path_class_video):
+            print_color(f"[INFO] Video downloaded already: {video_filename}, skipping...")
+            loga(first_folder, "INFO", f"Video downloaded already: {video_filename}, skipped")
+            progress_callback(100, 100, 100, "video downloaded already")
+            continue
+
+        part_label = f" part {idx_vid}/{total_videos}" if total_videos > 1 else ""
+        print_color(f"[DOWNLOAD] Attempting to download Hotmart class{part_label}: {video_filename}")
+        loga(first_folder, "INFO", f"Attempting to download class {str(aula[0])} ({aula[1]}){part_label} -> {video_filename}")
 
         debug(f"=== Starting download video hash={videoHash} ===")
         debug(f"mediaUrl: {mediaUrl}")
@@ -270,7 +326,7 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
         is_native_hotmart = mediaUrl and any(d in mediaUrl for d in ['cf-embed.play.hotmart.com', 'play.hotmart.com', 'hotmart.com/embed'])
 
         # Strategy 1: yt-dlp (Only for external domains, skip for native Hotmart player)
-        if not is_native_hotmart:
+        if mediaUrl and not is_native_hotmart:
             print_color(f"[YTDLP] Attempting with Chrome cookies: {mediaUrl[:70]}...")
             yt_cmd = [
                 "yt-dlp",
@@ -287,13 +343,13 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
                 if os.path.exists(folder_path_class_video) and os.path.getsize(folder_path_class_video) > 0:
                     size_mb = os.path.getsize(folder_path_class_video) / (1024 * 1024)
                     print_color(f"[SUCCESS] Video downloaded successfully via yt-dlp ({size_mb:.2f} MB)")
-                    loga(first_folder, "INFO", f"Video downloaded successfully via yt-dlp ({size_mb:.2f} MB)")
+                    loga(first_folder, "INFO", f"Video downloaded successfully via yt-dlp ({size_mb:.2f} MB): {video_filename}")
                     if progress_callback:
                         try:
                             progress_callback(100, 100, 100, "Successfully downloaded")
                         except Exception:
                             pass
-                    return
+                    continue
             except Exception as e_yt:
                 debug(f"[YTDLP] {e_yt}")
 
@@ -459,7 +515,8 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
             else:
                 clean_lines.append(line)
 
-        temp_abs = os.path.abspath('temp')
+        safe_hash = re.sub(r'[^A-Za-z0-9._-]', '_', str(videoHash or idx_vid))[:80] or "video"
+        temp_abs = os.path.abspath(os.path.join('temp', safe_hash))
         os.makedirs(temp_abs, exist_ok=True)
         # Verify sufficient disk space on both destination and temp directories before downloading
         check_disk_space(folder_path_class, min_free_mb=200)
@@ -621,6 +678,10 @@ def download_class_video(aula, modulo, folder_path_class, first_folder, authMart
                         os.remove(f)
                     except Exception:
                         pass
+            try:
+                os.rmdir(temp_abs)
+            except Exception:
+                pass
 
             loga(first_folder, "INFO", "Temporary folder cleared")
 
