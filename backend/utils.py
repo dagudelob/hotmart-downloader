@@ -15,6 +15,72 @@ def slugify(value, allow_unicode=False):
     value = re.sub(r'[^\w\s-]', '', value.lower())
     return re.sub(r'[-\s]+', '-', value).strip('-_')
 
+_GENERIC_MEDIA_SLUGS = {"video", "aula", "clase", "lesson", "media"}
+_PART_ONLY_SLUG = re.compile(r"(?:parte|part|pt)-?\d+")
+
+
+def _media_title_slug(media_name, order):
+    """
+    Slug of a Hotmart media title, using the same cleanup as lesson names.
+    Drops a trailing video extension and a leading copy of the lesson order
+    ("2. Title.mp4" -> "title").
+    """
+    title = str(media_name or "").strip()
+    title = re.sub(r"\.(mp4|m4v|mov|mkv|webm)$", "", title, flags=re.IGNORECASE).strip()
+    order_text = str(order).strip()
+    if order_text:
+        title = re.sub(rf"^{re.escape(order_text)}\s*[\.\-_:]\s*", "", title).strip()
+    name_slug = slugify(title)
+    # "pt 1.mp4" slugifies to "pt-1mp4" once the dot is removed. Drop that leftover.
+    name_slug = re.sub(r"(\d)mp4$", r"\1", name_slug)
+    return name_slug
+
+
+def lesson_video_filename(order, lesson_name, index=1, total=1, media_name=""):
+    """
+    Filename for one video that belongs to a lesson.
+
+    Same pattern as the rest of the project: `{order}.{slug}.mp4`.
+    One video uses the lesson title. Several videos use each media title,
+    for example `2.como-treinar-as-musicas-pt-1.mp4`.
+    """
+    order_slug = slugify(order)
+    lesson_slug = slugify(lesson_name)
+    if total <= 1:
+        slug = lesson_slug or "video"
+        return f"{order_slug}.{slug}.mp4" if order_slug else f"{slug}.mp4"
+
+    name_slug = _media_title_slug(media_name, order)
+    if (
+        not name_slug
+        or name_slug in _GENERIC_MEDIA_SLUGS
+        or name_slug == lesson_slug
+        or _PART_ONLY_SLUG.fullmatch(name_slug)
+    ):
+        name_slug = f"{lesson_slug}-pt-{int(index)}" if lesson_slug else f"pt-{int(index)}"
+    if order_slug:
+        return f"{order_slug}.{name_slug}.mp4"
+    return f"{name_slug}.mp4"
+
+
+def list_multipart_videos(directory, lesson_filename):
+    """Other non-empty videos already stored beside the single-video filename."""
+    canonical = os.path.basename(str(lesson_filename))
+    if not directory or not os.path.isdir(directory):
+        return []
+    found = []
+    for name in os.listdir(directory):
+        if not name.endswith(".mp4") or name == canonical:
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if os.path.getsize(path) > 0:
+                found.append(path)
+        except OSError:
+            continue
+    return sorted(found)
+
+
 def get_env_file_path() -> str:
     """
     Determines absolute path to project .env file reliably,

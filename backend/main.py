@@ -539,6 +539,8 @@ async def api_login(req: LoginRequest):
         disk_mp4_map = {}
         if os.path.exists(first_folder):
             for root, _, files in os.walk(first_folder):
+                if "Materials" in os.path.relpath(root, first_folder).split(os.sep):
+                    continue
                 for f in files:
                     if f.endswith(".mp4"):
                         f_path = os.path.join(root, f)
@@ -621,15 +623,18 @@ async def api_login(req: LoginRequest):
                     if lesson_id_str in snapshot_data:
                         rel_p = snapshot_data[lesson_id_str].get("relative_path", "")
                         full_p = os.path.join(first_folder, rel_p)
-                        if os.path.exists(full_p) and os.path.getsize(full_p) > 0:
+                        in_materials = "Materials" in os.path.normpath(full_p).split(os.sep)
+                        if os.path.exists(full_p) and os.path.getsize(full_p) > 0 and not in_materials:
                             downloaded_status = True
                             has_video = True
                             if not full_p.startswith(os.path.abspath(class_folder)):
                                 misplaced = True
 
-                    # 2. Check direct expected folder
+                    # 2. Check direct expected folder. Attachment videos stay in Materials/.
                     if not downloaded_status and os.path.exists(class_folder):
                         for root, _, files in os.walk(class_folder):
+                            if "Materials" in os.path.relpath(root, class_folder).split(os.sep):
+                                continue
                             for f in files:
                                 if f.endswith(".mp4"):
                                     f_path = os.path.join(root, f)

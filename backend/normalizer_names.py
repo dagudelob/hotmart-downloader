@@ -42,20 +42,15 @@ def rename_to_descriptive_format(course_subdomain=None):
             # Formato descriptivo objetivo: {lesson_order}.{lesson_name}.mp4
             descriptive_name = f"{slugify(lesson_order)}.{slugify(lesson_name)}.mp4"
             descriptive_path = os.path.join(cl_path, descriptive_name)
-            
-            if os.path.exists(descriptive_path) and os.path.getsize(descriptive_path) > 0:
-                # Ya tiene el nombre descriptivo correcto, buscar otros duplicados antiguos y eliminarlos
-                for f in glob.glob(os.path.join(cl_path, "*.mp4")):
-                    if os.path.basename(f) != descriptive_name:
-                        print(f"[LIMPIEZA] Eliminando duplicado antiguo: {os.path.basename(f)}")
-                        try:
-                            os.remove(f)
-                        except Exception as e:
-                            print(f"Error removiendo duplicado: {e}")
+            mp4_files = glob.glob(os.path.join(cl_path, "*.mp4"))
+
+            # Varios videos en la misma clase conservan cada archivo.
+            if len(mp4_files) > 1:
                 continue
 
-            # Buscar archivos .mp4 que no coincidan con el nombre correcto
-            mp4_files = glob.glob(os.path.join(cl_path, "*.mp4"))
+            if os.path.exists(descriptive_path) and os.path.getsize(descriptive_path) > 0:
+                continue
+
             for f in mp4_files:
                 filename = os.path.basename(f)
                 if filename != descriptive_name:
