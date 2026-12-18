@@ -1,6 +1,5 @@
 import os
 import sys
-import glob
 import json
 from dotenv import load_dotenv
 
@@ -15,6 +14,27 @@ from hotmark import fetch_course_navigation
 load_dotenv(dotenv_path=get_env_file_path())
 
 
+def _is_attachment_video(path):
+    """Lesson files live in Materials/. They are not class videos."""
+    return "Materials" in os.path.normpath(path).split(os.sep)
+
+
+def _nonempty_mp4s(directory):
+    if not directory or not os.path.isdir(directory):
+        return []
+    found = []
+    for name in os.listdir(directory):
+        if not name.endswith(".mp4"):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > 0:
+                found.append(path)
+        except OSError:
+            continue
+    return sorted(found)
+
+
 def bootstrap_snapshot(first_folder, course_structure, snapshot_path):
     """
     Initializes the snapshot file mapping lesson_id to file_size and path
@@ -27,6 +47,8 @@ def bootstrap_snapshot(first_folder, course_structure, snapshot_path):
     # Cache all .mp4 files on disk with their sizes
     disk_files = []
     for root, _, files in os.walk(first_folder):
+        if _is_attachment_video(root):
+            continue
         for f in files:
             if f.endswith(".mp4"):
                 path = os.path.join(root, f)
@@ -50,10 +72,14 @@ def bootstrap_snapshot(first_folder, course_structure, snapshot_path):
                 expected_dir = os.path.join(first_folder, mod_slug, class_slug)
                 
                 found_path = None
-                # Direct folder check
+                # Direct folder check. Prefer the single-video name, then any class video.
                 if os.path.exists(expected_dir):
-                    mp4s = glob.glob(os.path.join(expected_dir, "*.mp4"))
-                    if mp4s:
+                    mp4s = _nonempty_mp4s(expected_dir)
+                    canonical_name = f"{slugify(str(lesson_order))}.{slugify(lesson_name)}.mp4"
+                    canonical_path = os.path.join(expected_dir, canonical_name)
+                    if canonical_path in mp4s:
+                        found_path = canonical_path
+                    elif mp4s:
                         found_path = mp4s[0]
                 
                 # Check candidate names anywhere on disk matching clean lesson slug
@@ -291,6 +317,8 @@ def run_sync_audit(
     disk_entries = []
     size_to_disk_entries = {}
     for root, _, files in os.walk(first_folder):
+        if _is_attachment_video(root):
+            continue
         for f in files:
             if f.endswith(".mp4"):
                 p = os.path.join(root, f)
@@ -349,12 +377,15 @@ def run_sync_audit(
                 expected_dir = os.path.join(first_folder, mod_slug, class_slug)
                 expected_file_path = os.path.join(expected_dir, expected_filename)
 
-                # Parts of a split lesson already live in the lesson folder.
-                # Keep each file. Do not schedule a rename onto the single-video name.
+                # Several videos in the lesson folder stay as separate files.
+                # One video that is not the lesson filename is still renamed.
                 part_paths = list_multipart_videos(expected_dir, expected_filename)
-                for part_path in part_paths:
-                    used_disk_paths.add(part_path)
-                if part_paths and not (os.path.exists(expected_file_path) and os.path.getsize(expected_file_path) > 0):
+                canonical_ready = (
+                    os.path.isfile(expected_file_path) and os.path.getsize(expected_file_path) > 0
+                )
+                if len(part_paths) >= 2 and not canonical_ready:
+                    for part_path in part_paths:
+                        used_disk_paths.add(part_path)
                     snapshot[lesson_id] = {
                         "lesson_name": lesson_name,
                         "file_size": os.path.getsize(part_paths[0]),
@@ -367,6 +398,9 @@ def run_sync_audit(
                         "path": os.path.relpath(part_paths[0], first_folder)
                     })
                     continue
+                if part_paths and canonical_ready:
+                    for part_path in part_paths:
+                        used_disk_paths.add(part_path)
                 
                 # -------------------------------------------------------------
                 # 1. DIRECT LOCATION CHECK: Already in exact expected Web path?
@@ -470,7 +504,23 @@ def run_sync_audit(
                 # Process results for this Web lesson
                 # -------------------------------------------------------------
                 if matched_entry:
-                    used_disk_paths.add(matched_entry["full_path"])
+                    parent = os.path.dirname(matched_entry["full_path"])
+                    parent_name = os.path.basename(parent)
+                    same_lesson_folder = (
+                        os.path.abspath(parent) == os.path.abspath(expected_dir)
+                        or (clean_target and clean_slug_name(parent_name) == clean_target)
+                    )
+                    sibling_paths = [
+                        entry["full_path"]
+                        for entry in disk_entries
+                        if os.path.dirname(entry["full_path"]) == parent
+                    ]
+                    # A split lesson stores every part in one lesson folder.
+                    # Claim them together so the extra parts are not orphans.
+                    if same_lesson_folder and len(sibling_paths) > 1:
+                        used_disk_paths.update(sibling_paths)
+                    else:
+                        used_disk_paths.add(matched_entry["full_path"])
                     actions["moves"].append({
                         "lesson_id": lesson_id,
                         "name": lesson_name,

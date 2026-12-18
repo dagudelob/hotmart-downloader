@@ -8,6 +8,35 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from utils import get_env_file_path, resolve_course_folder
 
 
+def _same_path(left, right):
+    if not left or not right:
+        return False
+    return os.path.abspath(left) == os.path.abspath(right)
+
+
+def _kept_video_path(directory, expected_filename):
+    """Video that should represent the lesson after a move."""
+    if not directory or not os.path.isdir(directory):
+        return ""
+    canonical = os.path.join(directory, expected_filename) if expected_filename else ""
+    try:
+        if canonical and os.path.isfile(canonical) and os.path.getsize(canonical) > 0:
+            return canonical
+    except OSError:
+        pass
+    parts = []
+    for name in os.listdir(directory):
+        if not name.endswith(".mp4"):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > 0:
+                parts.append(path)
+        except OSError:
+            continue
+    return sorted(parts)[0] if parts else ""
+
+
 def clean_empty_directories(path, base_limit):
     """Recursively removes empty directories up to the base limit."""
     if not os.path.exists(path) or not os.path.isdir(path):
@@ -119,6 +148,7 @@ def run_rename(custom_moves=None):
             if os.path.exists(curr_dir_full) and os.path.isdir(curr_dir_full):
                 dir_entries = os.listdir(curr_dir_full)
                 mp4_count = sum(1 for item in dir_entries if item.endswith(".mp4"))
+                same_dir = _same_path(curr_dir_full, exp_dir_full)
                 for item in dir_entries:
                     src_item = os.path.join(curr_dir_full, item)
                     
@@ -132,36 +162,60 @@ def run_rename(custom_moves=None):
                         dst_item = os.path.join(exp_dir_full, target_file_name)
                     elif item == "Materials" and os.path.isdir(src_item):
                         dst_item = os.path.join(exp_dir_full, "Materials")
+                        if _same_path(src_item, dst_item):
+                            continue
                         if os.path.exists(dst_item):
                             for file_in_mat in os.listdir(src_item):
-                                shutil.move(os.path.join(src_item, file_in_mat), os.path.join(dst_item, file_in_mat))
+                                mat_src = os.path.join(src_item, file_in_mat)
+                                mat_dst = os.path.join(dst_item, file_in_mat)
+                                if _same_path(mat_src, mat_dst):
+                                    continue
+                                shutil.move(mat_src, mat_dst)
                             os.rmdir(src_item)
                             continue
-                        else:
-                            dst_item = os.path.join(exp_dir_full, "Materials")
                     else:
                         dst_item = os.path.join(exp_dir_full, item)
 
+                    if _same_path(src_item, dst_item):
+                        continue
                     shutil.move(src_item, dst_item)
 
-                directories_to_clean.add(curr_dir_full)
-                parent_old_mod = os.path.dirname(curr_dir_full)
-                directories_to_clean.add(parent_old_mod)
+                if not same_dir:
+                    directories_to_clean.add(curr_dir_full)
+                    parent_old_mod = os.path.dirname(curr_dir_full)
+                    directories_to_clean.add(parent_old_mod)
             elif os.path.exists(curr_full):
                 current_name = os.path.basename(curr_full)
                 target_file_name = expected_filename if expected_filename else current_name
                 dst_file_full = os.path.join(exp_dir_full, target_file_name)
-                shutil.move(curr_full, dst_file_full)
-                directories_to_clean.add(os.path.dirname(curr_full))
+                if not _same_path(curr_full, dst_file_full):
+                    shutil.move(curr_full, dst_file_full)
+                parent_dir = os.path.dirname(curr_full)
+                if not _same_path(parent_dir, exp_dir_full):
+                    directories_to_clean.add(parent_dir)
 
-            # Update snapshot
-            target_check = exp_full or os.path.join(exp_dir_full, expected_filename)
-            if lesson_id and os.path.exists(target_check):
-                snapshot[lesson_id] = {
+            # Point the snapshot at a video that is actually on disk.
+            # Split lessons keep their part names, so the single-video path may be absent.
+            target_check = _kept_video_path(exp_dir_full, expected_filename)
+            if lesson_id and target_check:
+                record = {
                     "lesson_name": name,
                     "file_size": os.path.getsize(target_check),
                     "relative_path": os.path.relpath(target_check, first_folder)
                 }
+                part_rels = []
+                for part_name in sorted(os.listdir(exp_dir_full)):
+                    if not part_name.endswith(".mp4"):
+                        continue
+                    part_full = os.path.join(exp_dir_full, part_name)
+                    try:
+                        if os.path.isfile(part_full) and os.path.getsize(part_full) > 0:
+                            part_rels.append(os.path.relpath(part_full, first_folder))
+                    except OSError:
+                        continue
+                if len(part_rels) > 1:
+                    record["part_paths"] = part_rels
+                snapshot[lesson_id] = record
 
             successful_moves += 1
         except Exception as e:
