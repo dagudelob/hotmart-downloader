@@ -23,6 +23,9 @@ universo-hot-jamin/
 .agents
 universo-hot-universo-hot-jamin
 
+# Default downloads folder
+downloads/
+
 *.env
 start.sh
 
